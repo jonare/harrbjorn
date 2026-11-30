@@ -9,19 +9,18 @@
 # S in POLICY_DIR (set here; mounted at /config in the proxy), from the
 # allowlist ENTRYs (--net entries + the model endpoint), the egress mode
 # OPEN and the trusted host ports TRUSTED (sbx_write_proxy_policy). The
-# allowlist file is per session: concurrent sessions must not share one —
-# each proxy would load whatever the other session wrote last.
+# merged allowlist is kept there too, so it is per session — concurrent
+# sessions must not share one; each proxy would load whatever the other
+# session wrote last — and goes with POLICY_DIR when the session ends.
 sbx_proxy_config() {
-  local s="$1" open="$2" trusted="$3" allowlist h; shift 3
-  mkdir -p "$STATE_DIR"
-  allowlist="$STATE_DIR/allowlist-$s.txt"
+  local s="$1" open="$2" trusted="$3" h; shift 3
+  POLICY_DIR="$STATE_DIR/proxy-$s"
+  mkdir -p "$POLICY_DIR"
   {
     echo "# merged at $(date -u +%Y-%m-%dT%H:%M:%SZ) by harrbjorn $SBX_USECASE"
     for h in "$@"; do echo "$h"; done
-  } | sort -u > "$allowlist"
-  POLICY_DIR="$STATE_DIR/proxy-$s"
-  mkdir -p "$POLICY_DIR"
-  sbx_write_proxy_policy "$POLICY_DIR" "$allowlist" "$open" "$trusted" "$PROXY_PORT"
+  } | sort -u > "$POLICY_DIR/allowlist.txt"
+  sbx_write_proxy_policy "$POLICY_DIR" "$POLICY_DIR/allowlist.txt" "$open" "$trusted" "$PROXY_PORT"
 }
 
 # sbx_write_proxy_policy OUTDIR ALLOWLIST OPEN TRUSTED PORT — Smokescreen's
