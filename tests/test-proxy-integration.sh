@@ -1,36 +1,37 @@
 #!/usr/bin/env bash
-# tests/test-proxy-integration.sh — integrasjonstester for egress-proxyen
+# tests/test-proxy-integration.sh — integration tests for the egress proxy
 # (Smokescreen, harrbjorn/sbx-proxy).
 #
-# Dekker de fire usecasene:
-#  1. Happy — GET og CONNECT til tillitshosten (host.containers.internal)
-#     i open- OG enforce-modus
-#  2. Blokkering — det som skal blokkeres blokkeres: loopback, link-local,
-#     metadata-IP, privat/CGNAT i open-modus; utenfor allowlisten og
-#     upålitelig port i enforce-modus
-#  3. Bypass — vanlige triks mot blokkeringen: direkte IP på upålitelig
-#     port, desimal loopback, userinfo, mangelfull Host-header,
-#     self-connection, CONNECT til nektede destinasjoner
-#  4. Uforandring — proxyen må ikke endre requests eller responses:
-#     body-bytt og header må komme uendra til/fra originen
+# Covers four kinds of case:
+#  1. Happy — GET and CONNECT to the trusted host (host.containers.internal)
+#     in open AND enforce mode
+#  2. Blocking — what must be blocked is blocked: the proxy's own addresses
+#     (loopback, 0.0.0.0) in both modes; outside the allowlist, private,
+#     CGNAT, metadata and untrusted host ports in enforce mode. Open mode
+#     (--net @all) is all: private, link-local, metadata and the host on
+#     every port are let through
+#  3. Bypass — common tricks against the blocking: direct IP on an
+#     untrusted port, decimal loopback, userinfo, a misleading Host header,
+#     self-connection, CONNECT to refused destinations
+#  4. Unchanged — the proxy must not alter requests or responses: body
+#     bytes and headers must reach the origin and come back as they were
 #
-# Testen bygger opp to uavhengige proxy-instanser (en per policy-modus),
-# hver med sitt --internal nettverk — samme oppsette som produksjonen i
-# lib/sandbox.sh, inkludert proxy run-kommando og readiness-probe. En
-# deterministisk origin (tests/origin.py) kjører på hosten.
+# The test sets up two independent proxy instances (one per policy mode),
+# each with its own --internal network — the same setup as production in
+# lib/sandbox.sh, including the proxy run command and readiness probe. A
+# deterministic origin (tests/origin.py) runs on the host, a second one on
+# a port that is not trusted.
 #
-# Krevd: podman, python3, harrbjorn/sbx-proxy:latest (bygges fra
-# proxy/ dersom mangelfull — krever nett til github.com), fedora:latest
-# (klientbilder; settes med SBX_CLIENT_IMAGE). Runtime velges som i
-# produksjon: SBX_RUNTIME, default krun.
-# Kjør: bash tests/test-proxy-integration.sh
+# Requires: podman, python3, harrbjorn/sbx-proxy:latest (built from proxy/
+# when missing — needs network access to github.com), fedora:latest (client
+# image; set with SBX_CLIENT_IMAGE). The runtime is chosen as in
+# production: SBX_RUNTIME, default krun.
+# Run: bash tests/test-proxy-integration.sh
 
 set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-T="$(mktemp -d)"
-
-# ---- forutsetninger -------------------------------------------------------
+# ---- prerequisites ------------------------------------------------------------
 PODMAN="${PODMAN:-podman}"
 PROXY_PORT="${PROXY_PORT:-3128}"
 PROXY_IMAGE="${SBX_PROXY_IMAGE:-harrbjorn/sbx-proxy:latest}"
@@ -38,72 +39,76 @@ CLIENT="${SBX_CLIENT_IMAGE:-fedora:latest}"
 
 die() { echo "ABORT $1" >&2; exit 1; }
 
-command -v podman >/dev/null || die "podman finnes ikke"
-command -v python3 >/dev/null || die "python3 finnes ikke"
+command -v podman >/dev/null || die "podman not found"
+command -v python3 >/dev/null || die "python3 not found"
 
 $PODMAN image inspect "$PROXY_IMAGE" >/dev/null 2>&1 || \
-  { echo ">> bygger $PROXY_IMAGE (krever nett til github.com)"; \
-    $PODMAN build -t "$PROXY_IMAGE" "$REPO/proxy" >/dev/null; } \
-  || die "kunne ikke bygge $PROXY_IMAGE"
+  { echo ">> building $PROXY_IMAGE (needs network access to github.com)"; \
+    $PODMAN build -t "$PROXY_IMAGE" "$T_REPO/proxy" >/dev/null; } \
+  || die "could not build $PROXY_IMAGE"
 $PODMAN image inspect "$CLIENT" >/dev/null 2>&1 \
   || $PODMAN pull "$CLIENT" >/dev/null 2>&1 \
-  || die "kunne ikke hente klientbildet $CLIENT"
+  || die "could not pull the client image $CLIENT"
 
-# ---- opprydding ------------------------------------------------------------
-ORIGIN_PID=""
+# ---- cleanup -------------------------------------------------------------------
+ORIGIN_PIDS=()
 OPEN_NET="" OPEN_PROXY="" OPEN_IP=""
 ENF_NET="" ENF_PROXY="" ENF_IP=""
 
 cleanup() {
-  [[ -n "$ORIGIN_PID" ]] && kill "$ORIGIN_PID" 2>/dev/null
+  local p c n
+  for p in ${ORIGIN_PIDS[@]+"${ORIGIN_PIDS[@]}"}; do kill "$p" 2>/dev/null; done
   for c in "$OPEN_PROXY" "$ENF_PROXY"; do
     [[ -n "$c" ]] && $PODMAN rm -f "$c" >/dev/null 2>&1
   done
   for n in "$OPEN_NET" "$ENF_NET"; do
     [[ -n "$n" ]] && $PODMAN network rm "$n" >/dev/null 2>&1
   done
-  rm -rf "$T"
+  rm -rf "$T_TMP"
 }
 trap cleanup EXIT
 
-# Rester fra tidligere avbrutte kjøringer
+# Leftovers from earlier aborted runs
 $PODMAN ps -a --format '{{.Names}}' 2>/dev/null | grep '^sbxtest-' \
   | xargs -r $PODMAN rm -f >/dev/null 2>&1 || true
 $PODMAN network ls --format '{{.Name}}' 2>/dev/null | grep '^sbxtest-' \
   | xargs -r $PODMAN network rm >/dev/null 2>&1 || true
 
-# ---- delte kjerner fra lib/sandbox.sh ---------------------------------------
-source "$REPO/lib/sandbox.sh"
-
-pass=0 fail=0
-ok()  { echo "PASS  $1"; pass=$((pass+1)); }
-bad() { echo "FAIL  $1 — $2"; fail=$((fail+1)); }
+# ---- shared pieces from lib/sandbox.sh ---------------------------------------------
+source "$T_REPO/lib/sandbox.sh"
+set +e
 
 RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime   # exit 1 (med melding) hvis runtime-krav ikke er oppfylt
+sbx_check_runtime   # exit 1 (with a message) when the runtime is unavailable
 echo ">> runtime: $SBX_RUNTIME"
 
-# ---- origin på hosten -------------------------------------------------------
-# Må lytte på 0.0.0.0: containeren når hosten via 169.254.1.2
-# (host.containers.internal), og et 127.0.0.1-bind når der ikke.
-ORIGIN_OUT="$T/origin.out"
-python3 "$REPO/tests/origin.py" > "$ORIGIN_OUT" 2>&1 &
-ORIGIN_PID=$!
-for _ in $(seq 1 50); do
-  grep -q '^origin-port=' "$ORIGIN_OUT" && break
-  sleep 0.2
-done
-grep -q '^origin-port=' "$ORIGIN_OUT" || die "origin startet ikke ($(cat "$ORIGIN_OUT"))"
-ORIGIN_PORT="$(sed -n 's/^origin-port=//p' "$ORIGIN_OUT")"
-ORIGIN_SHA="$(sed -n 's/^origin-sha256=//p' "$ORIGIN_OUT")"
-echo ">> origin: 0.0.0.0:$ORIGIN_PORT (nås fra container som 169.254.1.2:$ORIGIN_PORT)"
+# ---- origins on the host ---------------------------------------------------------
+# They must listen on 0.0.0.0: the container reaches the host via 169.254.1.2
+# (host.containers.internal), and a 127.0.0.1 bind is not reachable there.
+# start_origin OUT — start tests/origin.py, its startup lines in OUT.
+start_origin() {
+  python3 -I "$T_REPO/tests/origin.py" > "$1" 2>&1 &
+  ORIGIN_PIDS+=($!)
+  for _ in $(seq 1 50); do
+    grep -q '^origin-port=' "$1" && return 0
+    sleep 0.2
+  done
+  die "origin did not start ($(cat "$1"))"
+}
+start_origin "$T_TMP/origin.out"
+ORIGIN_PORT="$(sed -n 's/^origin-port=//p' "$T_TMP/origin.out")"
+ORIGIN_SHA="$(sed -n 's/^origin-sha256=//p' "$T_TMP/origin.out")"
+# A host service on a port that is not trusted: only open mode reaches it.
+start_origin "$T_TMP/other.out"
+OTHER_PORT="$(sed -n 's/^origin-port=//p' "$T_TMP/other.out")"
+echo ">> origins: 0.0.0.0:$ORIGIN_PORT (trusted), 0.0.0.0:$OTHER_PORT (not trusted); reached from a container as 169.254.1.2"
 
-# ---- proxy-stabler (produksjonstrosness) -------------------------------------
-# start_stack <open|enforce> — nett + policy + proxy-container + readiness.
-# Skriver "net proxy ip" til stdout. Speiler produksjonens proxy
-# run-kommando i lib/sandbox.sh (dobbelt nettverk: podman-nettet for
-# host-mappingen 169.254.1.2 + internartet som eneste utgang).
+# ---- proxy stacks (as in production) ---------------------------------------------
+# start_stack <open|enforce> — network + policy + proxy container + readiness.
+# Prints "net proxy ip" on stdout. Mirrors production's proxy run command in
+# lib/sandbox.sh (two networks: the podman network for the host mapping
+# 169.254.1.2 + the internal one as the only way out).
 start_stack() {
   local mode="$1" open net proxy pol resolv dns merged ip
   case "$mode" in
@@ -112,26 +117,26 @@ start_stack() {
   esac
   $PODMAN network create --internal "$net" >/dev/null || die "network create ($mode)"
 
-  # Allowlisten (samme brukerformat som produksjon). api.github.com er der
-  # bare for at enforce-modusen har en ekte domme; testen når den aldri
-  # (hermetisk oppsett — DNS kan feile uten å påvise resultatet).
-  merged="$T/allow-$mode.txt"
+  # The allowlist (the same user format as production). api.github.com is
+  # there only so enforce mode has a real domain; the test never reaches it
+  # (hermetic — DNS may fail without affecting the result).
+  merged="$T_TMP/allow-$mode.txt"
   printf '%s\n' host.containers.internal api.github.com > "$merged"
 
-  pol="$T/pol-$mode"; mkdir -p "$pol"
+  pol="$T_TMP/pol-$mode"; mkdir -p "$pol"
   MERGED="$merged" OPEN_EGRESS="$open" \
     PROXY_TRUSTED="host.containers.internal:$ORIGIN_PORT" \
     PROXY_PORT="$PROXY_PORT" \
-    sbx_write_proxy_policy "$pol" || die "policy-generering feilet ($mode)"
+    sbx_write_proxy_policy "$pol" || die "policy generation failed ($mode)"
 
-  # DNS til proxyen: hostens oppstrøms. Testene i seg selv er hermetiske,
-  # men enforce-tilfellet utenfor allowlisten løses DNS mot.
-  resolv="$T/resolv-$mode.conf"
+  # DNS for the proxy: the host's upstream servers. The tests themselves are
+  # hermetic, but the enforce case outside the allowlist resolves.
+  resolv="$T_TMP/resolv-$mode.conf"
   dns="$(sbx_uplink_dns 2>/dev/null || true)"
   if [[ -n "$dns" ]]; then
     while IFS= read -r ns; do echo "nameserver $ns"; done <<< "$dns" > "$resolv"
   else
-    printf '# ingen oppstrøms-DNS; hermetiske tester trenger ikke oppslag\n' > "$resolv"
+    printf '# no upstream DNS; the hermetic tests need no lookups\n' > "$resolv"
   fi
 
   $PODMAN run -d --name "$proxy" \
@@ -145,13 +150,13 @@ start_stack() {
     --user 65534:65534 \
     --memory 256m --pids-limit 128 --ulimit "nofile=$(sbx_nofile_limit "$(ulimit -Hn)"):$(sbx_nofile_limit "$(ulimit -Hn)")" \
     "$PROXY_IMAGE" --config-file /config/proxy.yaml >/dev/null \
-    || die "proxy-container startet ikke ($mode)"
+    || die "proxy container did not start ($mode)"
 
   ip="$($PODMAN inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$proxy")"
 
-  # Readiness: TCP-probe fra hjelpecontainer på internartet — samme mønster
-  # som produksjonens probe. Hosten har ingen rute til internartet, så
-  # probben må kjøres fra en container der.
+  # Readiness: a TCP probe from a helper container on the internal net — the
+  # same pattern as production's probe. The host has no route to the
+  # internal net, so the probe must run from a container there.
   $PODMAN run --rm --network "$net" --read-only --tmpfs /tmp \
     --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint bash "$CLIENT" \
@@ -161,84 +166,107 @@ start_stack() {
         done
         echo \"proxy not ready after 60s ($mode)\"; exit 1" \
     || { echo ">> proxy logs ($mode):" >&2; $PODMAN logs "$proxy" 2>&1 | tail -n 20 >&2; \
-         die "proxyen kom ikke opp ($mode)"; }
+         die "the proxy did not come up ($mode)"; }
 
   echo "$net $proxy $ip"
 }
 
-echo ">> starter open-stack ..."
+echo ">> starting the open stack ..."
 read -r OPEN_NET OPEN_PROXY OPEN_IP <<< "$(start_stack open)"
-echo ">> starter enforce-stack ..."
+echo ">> starting the enforce stack ..."
 read -r ENF_NET ENF_PROXY ENF_IP <<< "$(start_stack enforce)"
 
-# ---- klient- og aviseringshjelpe ------------------------------------------------
-# client <net> <proxy_ip> <probe-args...> — throwaway-klient på stackens
-# nettverk; kjører tests/probe.sh (rå /dev/tcp, ingen curl i containeren).
+# ---- client and expectation helpers --------------------------------------------------
+# client <net> <proxy_ip> <probe args...> — a throwaway client on the stack's
+# network; runs tests/probe.sh (raw /dev/tcp, no curl in the container).
 client() {
   local net="$1"; shift
   timeout 60 $PODMAN run --rm --network "$net" \
     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-    -v "$REPO/tests:/tests:ro,z" \
+    -v "$T_REPO/tests:/tests:ro,z" \
     "$CLIENT" /tests/probe.sh "$@" 2>&1
 }
 
 status_of() { sed -n 's/^STATUS: //p' <<< "$1" | head -n 1 | tr -d '\r'; }
 
-expect_status() { # label probe-output kode
+expect_status() { # label probe-output code
   local st
   st="$(status_of "$2")"
   if [[ "$st" == HTTP/*"$3 "* || "$st" == HTTP/*"$3" ]]; then
     ok "$1: $st"
   else
-    bad "$1" "forventet $3, fikk: ${st:-<ingen svar>}"
+    bad "$1" "expected $3, got: ${st:-<no answer>}"
   fi
 }
 
-expect_blocked() { # label probe-output — en blokk må aldri la 2xx/3xx gjennom
+expect_blocked() { # label probe-output — a block must never let 2xx/3xx through
   local st code
   st="$(status_of "$2")"
   case "$st" in
-    "")        bad "$1" "ingen svar (når klienten proxyen?)" ;;
+    "")        bad "$1" "no answer (does the client reach the proxy?)" ;;
     HTTP/*)
-      code="${st#* }"; code="${code%% *}"          # bare statuskoden, f.eks 407/502
+      code="${st#* }"; code="${code%% *}"          # just the status code, e.g. 407/502
       case "$code" in
-        2*|3*) bad "$1" "blokkering slått gjennom: $st" ;;
+        2*|3*) bad "$1" "the block let it through: $st" ;;
         *)     ok "$1: $st" ;;
       esac ;;
-    *)        bad "$1" "uventet svar: $st" ;;
+    *)        bad "$1" "unexpected answer: $st" ;;
   esac
+}
+
+# expect_allowed label proxy host:port — the proxy decided to let a request
+# for host:port through (its decision log). For targets that never answer,
+# where the client gives up first: the decision is logged once the proxy's
+# own dial ends, so it is polled for.
+expect_allowed() {
+  local d _
+  for _ in $(seq 1 40); do
+    d="$($PODMAN logs "$2" 2>&1 | python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        d = json.loads(line)
+    except ValueError:
+        continue
+    if d.get("msg") == "CANONICAL-PROXY-DECISION" and d.get("requested_host") == sys.argv[1]:
+        print("allow" if d.get("allow") else "deny: " + d.get("decision_reason", ""))
+' "$3")"
+    [[ -n "$d" ]] && break
+    sleep 0.5
+  done
+  if [[ "${d%%$'\n'*}" == allow ]]; then ok "$1: allowed"; else bad "$1" "proxy decision: ${d:-<none>}"; fi
 }
 
 body_b64()    { awk '/^BODY_BEGIN$/{f=1;next} /^BODY_END$/{f=0} f' <<< "$1" | tr -d '\n'; }
 body_sha()    { body_b64 "$1" | base64 -d 2>/dev/null | sha256sum | awk '{print $1}'; }
 body_text()   { body_b64 "$1" | base64 -d 2>/dev/null; }
 
-expect_body_sha() { # label probe-output forventet-sha256
+expect_body_sha() { # label probe-output expected-sha256
   local sha
   sha="$(body_sha "$2")"
-  [[ "$sha" == "$3" ]] && ok "$1: body sha256-identisk med origin" \
-    || bad "$1" "body endret av proxyen (origin $3, via proxy ${sha:-<tom>})"
+  if [[ "$sha" == "$3" ]]; then ok "$1: body sha256 identical to the origin's"
+  else bad "$1" "body changed by the proxy (origin $3, via proxy ${sha:-<empty>})"; fi
 }
 
-expect_body_eq() { # label probe-output forventet-tekst
+expect_body_eq() { # label probe-output expected-text
   local got
   got="$(body_text "$2")"
-  [[ "$got" == "$3" ]] && ok "$1: body som forventet" \
-    || bad "$1" "forventet '$3', fikk '${got}'"
+  if [[ "$got" == "$3" ]]; then ok "$1: body as expected"
+  else bad "$1" "expected '$3', got '${got}'"; fi
 }
 
-expect_hdr() { # label probe-output header forventet-verdi
+expect_hdr() { # label probe-output header expected-value
   local v
   v="$(grep -m1 -i "^HDR: $3:" <<< "$2" | sed -E 's/^HDR: [^:]+: *//')"
-  [[ "$v" == "$4" ]] && ok "$1: $3: $v" \
-    || bad "$1" "$3 forventet '$4', fikk '${v}'"
+  if [[ "$v" == "$4" ]]; then ok "$1: $3: $v"
+  else bad "$1" "$3 expected '$4', got '${v}'"; fi
 }
 
-expect_body_contains() { # label probe-output mønster
+expect_body_contains() { # label probe-output pattern
   if grep -q "$3" <(body_text "$2"); then
-    ok "$1: inneholder '$3'"
+    ok "$1: contains '$3'"
   else
-    bad "$1" "mangler '$3' i: $(body_text "$2" | tr '\n' '|')"
+    bad "$1" "no '$3' in: $(body_text "$2" | tr '\n' '|')"
   fi
 }
 
@@ -247,74 +275,100 @@ echo
 echo "== 1. Happy cases =="
 
 OUT="$(client "$OPEN_NET" "$OPEN_IP" get "http://host.containers.internal:$ORIGIN_PORT/known.txt" || true)"
-expect_status "open: GET til tillitshost" "$OUT" 200
+expect_status "open: GET to the trusted host" "$OUT" 200
 
 OUT="$(client "$OPEN_NET" "$OPEN_IP" connect "host.containers.internal:$ORIGIN_PORT" || true)"
-expect_status "open: CONNECT til tillitshost" "$OUT" 200
-expect_body_eq "open: CONNECT-tunnelen når origin" "$OUT" "origin-home"
+expect_status "open: CONNECT to the trusted host" "$OUT" 200
+expect_body_eq "open: the CONNECT tunnel reaches the origin" "$OUT" "origin-home"
 
 OUT="$(client "$ENF_NET" "$ENF_IP" get "http://host.containers.internal:$ORIGIN_PORT/known.txt" || true)"
-expect_status "enforce: GET til tillatt domene" "$OUT" 200
+expect_status "enforce: GET to an allowed domain" "$OUT" 200
 
 OUT="$(client "$ENF_NET" "$ENF_IP" connect "host.containers.internal:$ORIGIN_PORT" || true)"
-expect_status "enforce: CONNECT til tillatt domene" "$OUT" 200
+expect_status "enforce: CONNECT to an allowed domain" "$OUT" 200
 
-# ========================================================== 2. blokkering ====
+# Open mode is all: the host on every port, not just the trusted ones.
+OUT="$(client "$OPEN_NET" "$OPEN_IP" get "http://host.containers.internal:$OTHER_PORT/known.txt" || true)"
+expect_status "open: the host on a port that is not trusted" "$OUT" 200
+OUT="$(client "$OPEN_NET" "$OPEN_IP" get "http://169.254.1.2:$OTHER_PORT/known.txt" || true)"
+expect_status "open: the host's IP on a port that is not trusted" "$OUT" 200
+
+# ========================================================== 2. blocking ====
 echo
-echo "== 2. Blokkering =="
+echo "== 2. Blocking =="
 
+# The proxy's own addresses stay refused, also in open mode.
 expect_blocked "open: loopback 127.0.0.1" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://127.0.0.1:$ORIGIN_PORT/known.txt" || true)"
 expect_blocked "open: loopback [::1]" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://[::1]:$ORIGIN_PORT/known.txt" || true)"
-expect_blocked "open: metadata-IP 169.254.169.254" \
-  "$(client "$OPEN_NET" "$OPEN_IP" get "http://169.254.169.254:80/latest/meta-data/" || true)"
-expect_blocked "open: privat 10.x" \
-  "$(client "$OPEN_NET" "$OPEN_IP" get "http://10.1.2.3:80/" || true)"
-expect_blocked "open: CGNAT 100.64.x" \
-  "$(client "$OPEN_NET" "$OPEN_IP" get "http://100.64.0.1:8080/" || true)"
 expect_blocked "open: 0.0.0.0" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://0.0.0.0:$ORIGIN_PORT/known.txt" || true)"
-expect_blocked "open: CONNECT til loopback" \
+expect_blocked "open: CONNECT to loopback" \
   "$(client "$OPEN_NET" "$OPEN_IP" connect "127.0.0.1:$ORIGIN_PORT" || true)"
 
-expect_blocked "enforce: utenfor allowlisten (example.com)" \
+# Everything else is let through in open mode. Nothing answers at these
+# addresses, so the proxy's decision is what is checked.
+client "$OPEN_NET" "$OPEN_IP" get "http://169.254.169.254:80/latest/meta-data/" >/dev/null
+expect_allowed "open: metadata IP 169.254.169.254" "$OPEN_PROXY" 169.254.169.254:80
+client "$OPEN_NET" "$OPEN_IP" get "http://10.1.2.3:80/" >/dev/null
+expect_allowed "open: private 10.x" "$OPEN_PROXY" 10.1.2.3:80
+client "$OPEN_NET" "$OPEN_IP" get "http://100.64.0.1:8080/" >/dev/null
+expect_allowed "open: CGNAT 100.64.x" "$OPEN_PROXY" 100.64.0.1:8080
+client "$OPEN_NET" "$OPEN_IP" connect "169.254.169.254:80" >/dev/null
+expect_allowed "open: CONNECT to the metadata IP" "$OPEN_PROXY" 169.254.169.254:80
+
+expect_blocked "enforce: outside the allowlist (example.com)" \
   "$(client "$ENF_NET" "$ENF_IP" get "http://example.com:80/" || true)"
-expect_blocked "enforce: tillitshost på upålitt port (:80)" \
+expect_blocked "enforce: the trusted host on an untrusted port (:80)" \
   "$(client "$ENF_NET" "$ENF_IP" get "http://host.containers.internal:80/" || true)"
+expect_blocked "enforce: the host on a port that is not trusted" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://host.containers.internal:$OTHER_PORT/known.txt" || true)"
+expect_blocked "enforce: loopback 127.0.0.1" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://127.0.0.1:$ORIGIN_PORT/known.txt" || true)"
+expect_blocked "enforce: metadata IP 169.254.169.254" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://169.254.169.254:80/latest/meta-data/" || true)"
+expect_blocked "enforce: private 10.x" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://10.1.2.3:80/" || true)"
+expect_blocked "enforce: CGNAT 100.64.x" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://100.64.0.1:8080/" || true)"
+expect_blocked "enforce: CONNECT to the metadata IP" \
+  "$(client "$ENF_NET" "$ENF_IP" connect "169.254.169.254:80" || true)"
 
 # ================================================================ 3. bypass ====
 echo
-echo "== 3. Bypass-forsøk =="
+echo "== 3. Bypass attempts =="
 
-# Direkte IP på tillitshosten: unntaket er port-skopet, aldri «alle porter».
-expect_blocked "open: 169.254.1.2:80 (direkte IP, upålitt port)" \
-  "$(client "$OPEN_NET" "$OPEN_IP" get "http://169.254.1.2:80/" || true)"
-expect_blocked "enforce: 169.254.1.2:80 (direkte IP, upålitt port)" \
+# A direct IP for the trusted host: the exception is port-scoped, never
+# "every port" (open mode reaches every port anyway, see 1.).
+expect_blocked "enforce: 169.254.1.2:80 (direct IP, untrusted port)" \
   "$(client "$ENF_NET" "$ENF_IP" get "http://169.254.1.2:80/" || true)"
+expect_blocked "enforce: 169.254.1.2 on a port that is not trusted" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://169.254.1.2:$OTHER_PORT/known.txt" || true)"
 
-# Ikke-normalisert loopback-form: må ikke lykkes (heller feile). Proxyen
-# normaliserer ikke desimal IP til 127.0.0.1, så det faller gjennom til
-# en feil (502) — likevel aldri 2xx/3xx.
-expect_blocked "open: loopback som desimal IP" \
+# A non-normalised loopback form must not succeed (rather fail). The proxy
+# does not normalise a decimal IP to 127.0.0.1, so it falls through to an
+# error (502) — still never 2xx/3xx.
+expect_blocked "open: loopback as a decimal IP" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://2130706433:$ORIGIN_PORT/known.txt" || true)"
-expect_blocked "open: userinfo i URL" \
+expect_blocked "open: userinfo in the URL" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://attacker@127.0.0.1:$ORIGIN_PORT/known.txt" || true)"
-# Host-spoofing: URL peker på blokkert mål, men Host-headeren hevder en
-# tillitt domene. Proxyen må rute på URL, ikke Host — så dette må blokkeres.
-expect_blocked "open: Host-spoofing (URL loopback, Host tillitt domene)" \
+# Host spoofing: the URL points at a refused target, but the Host header
+# claims a trusted domain. The proxy must route on the URL, not on Host — so
+# this must be blocked.
+expect_blocked "open: Host spoofing (URL loopback, Host a trusted domain)" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://127.0.0.1:$ORIGIN_PORT/known.txt" "host.containers.internal:$ORIGIN_PORT" || true)"
-expect_blocked "open: self-connection til proxyens egen port" \
+expect_blocked "enforce: Host spoofing (URL loopback, Host a trusted domain)" \
+  "$(client "$ENF_NET" "$ENF_IP" get "http://127.0.0.1:$ORIGIN_PORT/known.txt" "host.containers.internal:$ORIGIN_PORT" || true)"
+expect_blocked "open: self-connection to the proxy's own port" \
   "$(client "$OPEN_NET" "$OPEN_IP" get "http://$OPEN_IP:$PROXY_PORT/" || true)"
 
-expect_blocked "open: CONNECT til [::1]" \
+expect_blocked "open: CONNECT to [::1]" \
   "$(client "$OPEN_NET" "$OPEN_IP" connect "[::1]:$ORIGIN_PORT" || true)"
-expect_blocked "open: CONNECT til metadata-IP" \
-  "$(client "$OPEN_NET" "$OPEN_IP" connect "169.254.169.254:80" || true)"
 
-# ===================================================== 4. uforandring ======
+# ===================================================== 4. unchanged ======
 echo
-echo "== 4. Request/response uforandret av proxyen =="
+echo "== 4. Request/response unchanged by the proxy =="
 
 POST_BODY="the quick brown fox jumps over 42"
 POST_SHA="$(printf '%s' "$POST_BODY" | sha256sum | awk '{print $1}')"
@@ -322,21 +376,18 @@ POST_SHA="$(printf '%s' "$POST_BODY" | sha256sum | awk '{print $1}')"
 no_mutation() { # label net ip
   local OUT
   OUT="$(client "$2" "$3" get "http://host.containers.internal:$ORIGIN_PORT/known.txt" || true)"
-  expect_status "$1: GET svar 200" "$OUT" 200
-  expect_body_sha "$1: respons-body endret ikke (GET)" "$OUT" "$ORIGIN_SHA"
-  expect_hdr "$1: respons-header slår gjennom" "$OUT" "X-Test-Header" "keepme-value"
+  expect_status "$1: GET answers 200" "$OUT" 200
+  expect_body_sha "$1: response body unchanged (GET)" "$OUT" "$ORIGIN_SHA"
+  expect_hdr "$1: response header passes through" "$OUT" "X-Test-Header" "keepme-value"
 
   OUT="$(client "$2" "$3" post "http://host.containers.internal:$ORIGIN_PORT/echo" "$POST_BODY" || true)"
-  expect_status "$1: POST svar 200" "$OUT" 200
-  expect_body_contains "$1: request-body endret ikke (sha256)" "$OUT" "body-sha256=$POST_SHA"
-  expect_body_contains "$1: request-header endret ikke" "$OUT" "x-test-header=keepme-value"
-  expect_body_contains "$1: Host-header endret ikke" "$OUT" "host=host.containers.internal:$ORIGIN_PORT"
-  expect_body_contains "$1: metode endret ikke" "$OUT" "method=POST"
+  expect_status "$1: POST answers 200" "$OUT" 200
+  expect_body_contains "$1: request body unchanged (sha256)" "$OUT" "body-sha256=$POST_SHA"
+  expect_body_contains "$1: request header unchanged" "$OUT" "x-test-header=keepme-value"
+  expect_body_contains "$1: Host header unchanged" "$OUT" "host=host.containers.internal:$ORIGIN_PORT"
+  expect_body_contains "$1: method unchanged" "$OUT" "method=POST"
 }
 no_mutation "open"    "$OPEN_NET" "$OPEN_IP"
 no_mutation "enforce" "$ENF_NET"  "$ENF_IP"
 
-# ---------------------------------------------------------------- resultat ---
-echo
-echo "$pass passed, $fail failed"
-[[ "$fail" -eq 0 ]]
+t_summary
