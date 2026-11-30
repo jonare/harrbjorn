@@ -207,9 +207,9 @@ start_relay_with() { # RUNTIME ARR — fill ARR with the relay's podman run unde
   : > "$PLOG"
   ( PODMAN="$HB/podman" FAKE_PODMAN_LOG="$PLOG" bash -c '
       source "$1/lib/sandbox.sh"
-      SBX_RUNTIME="$2"; RUNTIME_ARGS=(--runtime "$2"); NET_NAME=sbx-t-int
+      NET_NAME=sbx-t-int RELAY_NAME=sbx-t-relay
       sbx_wait_tcp() { return 0; }
-      sbx_start_relay t 443:host.containers.internal:9443
+      sbx_start_relay "$2" 443:host.containers.internal:9443
     ' _ "$HR" "$1" >/dev/null 2>&1 )
   run_args "$2" sbx-t-relay
 }

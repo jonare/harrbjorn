@@ -21,11 +21,12 @@ export HOME="$T_TMP/home"; mkdir -p "$HOME"
 net() {
   local out
   out="$( (
-    sbx_resolve_net "$WD" "$@" || exit 1
-    printf 'E %s\n' ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"}
-    printf 'P %s\n' ${HOST_PORTS[@]+"${HOST_PORTS[@]}"}
-    printf 'O %s\n' "$OPEN_EGRESS"
-    printf 'S %s\n' ${NET_SETS[@]+"${NET_SETS[@]}"}
+    local E=() P=() O=0 S=()
+    sbx_resolve_net "$WD" E P O S "$@" || exit 1
+    printf 'E %s\n' ${E[@]+"${E[@]}"}
+    printf 'P %s\n' ${P[@]+"${P[@]}"}
+    printf 'O %s\n' "$O"
+    printf 'S %s\n' ${S[@]+"${S[@]}"}
   ) 2>"$T_TMP/err")"; R_RC=$?
   T_ERR="$(cat "$T_TMP/err")"
   R_ENTRIES="$(sed -n 's/^E //p' <<< "$out" | grep -v '^$' | LC_ALL=C sort | tr '\n' ' ')"

@@ -22,9 +22,9 @@ command -v "$PODMAN" >/dev/null || die "podman finnes ikke"
 
 source "$T_REPO/lib/sandbox.sh"
 set +e
-RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime
+sbx_check_runtime "$SBX_RUNTIME" || exit 1
+RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
 echo ">> runtime: $SBX_RUNTIME"
 
 SBX_IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
@@ -61,7 +61,7 @@ $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network none \
 assert_eq "1: workdir urørt (også .git)" "$before" "$(cd "$WD" && find . -type f -exec sha256sum {} + | sort)"
 
 # 2. patch + rapport
-rep="$(sbx_overlay_finish "$OVL" "$WD" "$PATCH" 2>&1)"; rc=$?
+rep="$(sbx_overlay_finish "$SBX_RUNTIME" "$OVL" "$WD" "$PATCH" 2>&1)"; rc=$?
 echo "$rep"
 assert_eq    "2: finish ok"                0 "$rc"
 files="$(git apply --numstat "$PATCH" 2>/dev/null | cut -f3 | sort | tr '\n' ' ')"

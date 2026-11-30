@@ -21,7 +21,8 @@ for the session. No sudo, no daemon.
 
 ## Setup
 
-Requires rootless Podman and KVM with krun (`dnf install crun-krun`).
+Requires bash 4.3 or later, rootless Podman and KVM with krun
+(`dnf install crun-krun`).
 Without KVM, set `SBX_RUNTIME=crun` in `.env`; this drops the VM layer.
 
 ```bash

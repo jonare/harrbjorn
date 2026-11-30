@@ -32,9 +32,9 @@ command -v "$PODMAN" >/dev/null || die "podman finnes ikke"
 
 source "$T_REPO/lib/sandbox.sh"
 set +e
-RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime
+sbx_check_runtime "$SBX_RUNTIME" || exit 1
+RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
 echo ">> runtime: $SBX_RUNTIME"
 
 $PODMAN image inspect harrbjorn/sbx-relay:latest >/dev/null 2>&1 \
@@ -66,8 +66,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sbx_wait_tcp() { # net ip port... — HTTP-readiness via curl (se header)
-  local net="$1" ip="$2" p; shift 2
+sbx_wait_tcp() { # runtime net ip port... — HTTP-readiness via curl (se header)
+  local net="$2" ip="$3" p; shift 3
   for p in "$@"; do
     $PODMAN run --rm --network "$net" --entrypoint sh "$CLIENT" -c '
       for _ in $(seq 1 60); do
@@ -78,9 +78,9 @@ sbx_wait_tcp() { # net ip port... — HTTP-readiness via curl (se header)
 
 $PODMAN network create --internal "$NET_NAME" >/dev/null || die "network create"
 RELAY_NAME="sbx-$S-relay"   # før subshellen: cleanup skal finne den også når oppstarten feiler
-( sbx_start_relay "$S" "$PA:host.containers.internal:$PA" "443:host.containers.internal:$PA" ) \
+( sbx_start_relay "$SBX_RUNTIME" "$PA:host.containers.internal:$PA" "443:host.containers.internal:$PA" ) \
   || die "relayen startet ikke"
-RELAY_IP="$($PODMAN inspect -f "{{(index .NetworkSettings.Networks \"$NET_NAME\").IPAddress}}" "$RELAY_NAME")"
+RELAY_IP="$(sbx_container_ip "$RELAY_NAME" "$NET_NAME")"
 echo ">> relay: $RELAY_NAME ($RELAY_IP)"
 
 client() { # curl-args... — klient på internal-nettet, host -> relay; samme

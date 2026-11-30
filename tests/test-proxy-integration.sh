@@ -78,9 +78,9 @@ $PODMAN network ls --format '{{.Name}}' 2>/dev/null | grep '^sbxtest-' \
 source "$T_REPO/lib/sandbox.sh"
 set +e
 
-RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime   # exit 1 (with a message) when the runtime is unavailable
+sbx_check_runtime "$SBX_RUNTIME" || exit 1
+RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
 echo ">> runtime: $SBX_RUNTIME"
 
 # ---- origins on the host ---------------------------------------------------------
@@ -124,10 +124,8 @@ start_stack() {
   printf '%s\n' host.containers.internal api.github.com > "$merged"
 
   pol="$T_TMP/pol-$mode"; mkdir -p "$pol"
-  MERGED="$merged" OPEN_EGRESS="$open" \
-    PROXY_TRUSTED="host.containers.internal:$ORIGIN_PORT" \
-    PROXY_PORT="$PROXY_PORT" \
-    sbx_write_proxy_policy "$pol" || die "policy generation failed ($mode)"
+  sbx_write_proxy_policy "$pol" "$merged" "$open" "host.containers.internal:$ORIGIN_PORT" "$PROXY_PORT" \
+    || die "policy generation failed ($mode)"
 
   # DNS for the proxy: the host's upstream servers. The tests themselves are
   # hermetic, but the enforce case outside the allowlist resolves.

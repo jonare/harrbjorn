@@ -41,9 +41,9 @@ command -v curl >/dev/null || die "curl finnes ikke på hosten"
 
 source "$T_REPO/lib/sandbox.sh"
 set +e
-RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime
+sbx_check_runtime "$SBX_RUNTIME" || exit 1
+RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
 echo ">> runtime: $SBX_RUNTIME"
 for img in harrbjorn/sbx-proxy:latest harrbjorn/code:latest; do
   $PODMAN image inspect "$img" >/dev/null 2>&1 || die "bildet $img mangler"
@@ -68,14 +68,13 @@ $PODMAN run -d --name "$ORIGIN" --runtime crun --network podman \
 O_IP="$($PODMAN inspect -f '{{(index .NetworkSettings.Networks "podman").IPAddress}}' "$ORIGIN")"
 
 # ---- Smokescreen via produksjonens sbx_start_proxy (upstream-modus) --------
-# Som i sbx_main med -p: målet som IP-literal (--net), ingen andre poster.
-# PROXY_TRUSTED er satt (modellport) og skal ikke havne i Smokescreen.
-STATE_DIR="$T_TMP/state" NET_NAME="" SBX_NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
+# Som i sbx_main med -p: målet som IP-literal (--net), ingen andre poster,
+# og ingen trusted hostporter (de går via relayen).
+STATE_DIR="$T_TMP/state" NET_NAME="" NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
 start_stack() { # name open(0|1) port
   PROXY_NAME="$1"; STACKS+=("$1")
-  OPEN_EGRESS="$2" NET_ENTRIES=("$O_IP:8080")
-  PROXY_TRUSTED="host.containers.internal:8000"
-  ( sbx_start_proxy "$1" "" "$3" ) || die "sbx_start_proxy ($1)"
+  ( sbx_proxy_config "$1" "$2" "" "$O_IP:8080" && sbx_start_proxy "$1" "$SBX_RUNTIME" "$NOFILE" "$2" "$3" ) \
+    || die "sbx_start_proxy ($1)"
 }
 # start_burp UPSTREAM_PORT|"" — falsk Burp på hostens loopback; setter BURP_PORT
 start_burp() {

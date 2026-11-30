@@ -26,32 +26,37 @@
 
 set -euo pipefail
 
-# Repo-rotten = forelderen til lib/.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE_DIR="$SCRIPT_DIR/.sandbox"
+# A function reads only its arguments, the contract (SBX_USECASE, SBX_IMAGE,
+# SBX_CONTEXT), the constants below, the environment (HOME, PATH) and the
+# session resources the EXIT trap releases. Everything else is passed in.
+# A function returns one value or list on stdout; one that fills several
+# arrays gets their names as arguments (local -n), so the call shows what
+# it fills.
 
-# Kontrakten — wrappers setter disse; fallbackene er code-usecasen.
+# Constants (and the SBX_*_RE patterns and SBX_MODEL_VARS, each next to the
+# code that uses it).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # the repo: lib/'s parent
+STATE_DIR="$SCRIPT_DIR/.sandbox"
+PODMAN="${PODMAN:-podman}"
+# The port harrbjorn's own proxy listens on (container side). With -p it is
+# the external proxy's port that counts instead, and this one is not used.
+PROXY_PORT=3128
+
+# The contract — the CLI sets these; the fallbacks are the code usecase.
 SBX_USECASE="${SBX_USECASE:-code}"
 SBX_IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
 SBX_CONTEXT="${SBX_CONTEXT:-code}"
-# Egress mode for the proxy policy: 1 only with --net @all (set in
-# sbx_main; internal, not read from env).
-OPEN_EGRESS=0
 
-# Porten harrbjorns egen proxy lytter på (container-side). Ved -p er den
-# eksterne proxyens port den som gjelder i stedet, og denne brukes ikke.
-PROXY_PORT=3128
-
-# Per-sesjon ressurser (globale slik at EXIT-trappen kan rømme dem).
-PROXY_NAME=""
-RELAY_NAME=""
-RELAY_IP=""
-NET_NAME=""
-RESOLV_CONF=""
-POLICY_DIR=""
-SESSION_LOG=""
-OVL_PENDING=""   # overlay upperdir whose patch is not built yet
-BUILD_CA=""      # extra CAs for the image builds (build secret), removed after
+# Session resources: globals, because the EXIT trap (sbx_cleanup) runs after
+# sbx_main has returned. Who sets each, and what the trap does with it:
+NET_NAME=""      # sbx_main — removes the network
+PROXY_NAME=""    # sbx_main — stops it, saves its log to SESSION_LOG, removes it
+SESSION_LOG=""   # sbx_main — where the proxy's audit log is saved
+RELAY_NAME=""    # sbx_main, with -p — stops and removes it
+POLICY_DIR=""    # sbx_proxy_config — removes the directory
+RESOLV_CONF=""   # sbx_start_proxy — removes the file
+BUILD_CA=""      # sbx_main, with extra CAs — removes the file (cleared after the builds)
+OVL_PENDING=""   # sbx_main, --work overlay; cleared by sbx_overlay_finish — says where the agent's changes are
 
 sbx_cleanup() {
   # stop -t 1 instead of rm -f: krun does not report a SIGTERM stop within
@@ -129,6 +134,20 @@ sbx_reap_orphans() {
 }
 
 image_exists() { $PODMAN image inspect "$1" >/dev/null 2>&1; }
+
+# sbx_build_image IMAGE CONTEXT REBUILD [CA_FILE] — build IMAGE from the
+# build context CONTEXT (a directory in the repo) when it is missing, or
+# always with REBUILD=1. CA_FILE (extra CAs) reaches the build as the build
+# secret sbx_ca (RUN --mount=type=secret in the Dockerfiles' HTTPS steps):
+# trusted for the fetches only, never written to a layer.
+sbx_build_image() {
+  local img="$1" ctx="$2" rebuild="$3" ca="${4:-}" secret=()
+  [[ -n "$ca" ]] && secret=(--secret "id=sbx_ca,src=$ca")
+  if [[ "$rebuild" -eq 1 ]] || ! image_exists "$img"; then
+    echo ">> building $img"
+    $PODMAN build ${secret[@]+"${secret[@]}"} -t "$img" "$SCRIPT_DIR/$ctx"
+  fi
+}
 
 # ------------------------------------------------------------ model (pi)
 # The model comes from env/.env, never from the repo (it is public):
@@ -439,39 +458,36 @@ SBX_NET_NAME_RE='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
 
 _sbx_has() { local x="$1" y; shift; for y in "$@"; do [[ "$y" == "$x" ]] && return 0; done; return 1; }
 
-# sbx_resolve_net WORKDIR ITEM... — fill the caller's NET_ENTRIES,
-# HOST_PORTS, OPEN_EGRESS and NET_SETS ("@set (file)") from the --net
-# items; fails with a message on a bad item.
+# sbx_resolve_net WORKDIR ENTRIES PORTS OPEN SETS ITEM... — resolve the
+# --net ITEMs into the caller's variables named ENTRIES (array: allowlist
+# entries), PORTS (array: host ports), OPEN (1 with @all, else 0) and SETS
+# (array: "@set (file)" for each set read). Fails with a message on a bad
+# item.
 sbx_resolve_net() {
-  local wd item
-  wd="$(realpath -m -- "$1")"; shift
-  NET_ENTRIES=() HOST_PORTS=() OPEN_EGRESS=0 NET_SETS=()
-  _SBX_NET_SEEN=() _SBX_NET_OTHER=0
-  for item in "$@"; do
-    _sbx_net_items "$wd" "$item" "" || return 1
+  local -n _rn_entries="$2" _rn_ports="$3" _rn_open="$4" _rn_sets="$5"
+  local wd i from where p f real line other=0 seen=()
+  local todo=() todo_from=() add=() add_from=()
+  wd="$(realpath -m -- "$1")"; shift 5
+  _rn_entries=() _rn_ports=() _rn_open=0 _rn_sets=()
+  # Work list, next item first: the command line's items, and a set file's
+  # items in the set's place. todo_from is the set file each item came from
+  # ("" for the command line).
+  for i in "$@"; do
+    while IFS= read -r p; do todo+=("$p"); todo_from+=(""); done < <(_sbx_net_split "$i")
   done
-  if (( OPEN_EGRESS && _SBX_NET_OTHER )); then
-    echo "error: --net @all opens every public destination; it combines only with host:PORT." >&2
-    return 1
-  fi
-}
-
-# _sbx_net_items WORKDIR LIST FROM — one comma-separated list; FROM is the
-# set file it came from ("" for the command line).
-_sbx_net_items() {
-  local wd="$1" from="$3" items=() i p f where="--net"
-  [[ -n "$from" ]] && where="--net: $from"
-  IFS=',' read -r -a items <<< "$2"
-  for i in ${items[@]+"${items[@]}"}; do
-    i="${i#"${i%%[![:space:]]*}"}"; i="${i%"${i##*[![:space:]]}"}"
-    [[ -n "$i" ]] || continue
+  while (( ${#todo[@]} )); do
+    i="${todo[0]}" from="${todo_from[0]}"
+    todo=("${todo[@]:1}") todo_from=("${todo_from[@]:1}")
+    where="--net"
+    [[ -n "$from" ]] && where="--net: $from"
+    f=""
     case "$i" in
       @all)
         if [[ -n "$from" ]]; then echo "error: $where: @all is allowed on the command line only." >&2; return 1; fi
-        OPEN_EGRESS=1 ;;
+        _rn_open=1 ;;
       @*/*)
         if [[ -n "$from" ]]; then echo "error: $where: a set file can include named sets only ($i)." >&2; return 1; fi
-        _sbx_net_file "$wd" "${i#@}" "$i" || return 1 ;;
+        f="${i#@}" ;;
       @*)
         if [[ ! "${i#@}" =~ $SBX_NET_NAME_RE ]]; then echo "error: $where: bad set name '$i'." >&2; return 1; fi
         f="$HOME/.config/harrbjorn/net/${i#@}"
@@ -479,44 +495,56 @@ _sbx_net_items() {
         if [[ ! -f "$f" ]]; then
           echo "error: $where: unknown set $i (neither ~/.config/harrbjorn/net/${i#@} nor $SCRIPT_DIR/net/${i#@})." >&2
           return 1
-        fi
-        _sbx_net_file "$wd" "$f" "$i" || return 1 ;;
+        fi ;;
       host:*)
         p="${i#host:}"
         if [[ ! "$p" =~ ^[0-9]{1,5}$ ]] || ! (( 10#$p >= 1 && 10#$p <= 65535 )); then
           echo "error: $where: bad host port '$i' (need host:PORT, 1-65535)." >&2; return 1
         fi
         p=$((10#$p))
-        _sbx_has "$p" ${HOST_PORTS[@]+"${HOST_PORTS[@]}"} || HOST_PORTS+=("$p") ;;
+        _sbx_has "$p" ${_rn_ports[@]+"${_rn_ports[@]}"} || _rn_ports+=("$p") ;;
       '*')
         echo "error: $where: '*' is not an entry; open egress is --net @all." >&2; return 1 ;;
       *)
-        _SBX_NET_OTHER=1
-        _sbx_has "$i" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || NET_ENTRIES+=("$i") ;;
+        other=1
+        _sbx_has "$i" ${_rn_entries[@]+"${_rn_entries[@]}"} || _rn_entries+=("$i") ;;
     esac
+    [[ -n "$f" ]] || continue
+    # A set file: each line a list. Refused inside the workdir; a file read
+    # already is skipped (a set included twice, include cycles).
+    if [[ ! -f "$f" || ! -r "$f" ]]; then
+      echo "error: --net $i: not a readable file: $f" >&2; return 1
+    fi
+    real="$(realpath -- "$f")"
+    if _sbx_under "$real" "$wd"; then
+      echo "error: --net $i: $f lies inside the workdir ($wd), where the agent writes; keep set files outside it." >&2
+      return 1
+    fi
+    _sbx_has "$real" ${seen[@]+"${seen[@]}"} && continue
+    seen+=("$real")
+    _rn_sets+=("$i (${f#"$SCRIPT_DIR/"})")
+    add=() add_from=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      while IFS= read -r p; do add+=("$p"); add_from+=("$f"); done < <(_sbx_net_split "${line%%#*}")
+    done < "$f"
+    todo=(${add[@]+"${add[@]}"} ${todo[@]+"${todo[@]}"})
+    todo_from=(${add_from[@]+"${add_from[@]}"} ${todo_from[@]+"${todo_from[@]}"})
   done
-  return 0
-}
-
-# _sbx_net_file WORKDIR FILE LABEL — read a set file, each line a list. A
-# file already read is skipped (sets included twice, include cycles).
-_sbx_net_file() {
-  local wd="$1" f="$2" label="$3" real line
-  if [[ ! -f "$f" || ! -r "$f" ]]; then
-    echo "error: --net $label: not a readable file: $f" >&2; return 1
-  fi
-  real="$(realpath -- "$f")"
-  if _sbx_under "$real" "$wd"; then
-    echo "error: --net $label: $f lies inside the workdir ($wd), where the agent writes; keep set files outside it." >&2
+  if (( _rn_open && other )); then
+    echo "error: --net @all opens every public destination; it combines only with host:PORT." >&2
     return 1
   fi
-  _sbx_has "$real" ${_SBX_NET_SEEN[@]+"${_SBX_NET_SEEN[@]}"} && return 0
-  _SBX_NET_SEEN+=("$real")
-  NET_SETS+=("$label (${f#"$SCRIPT_DIR/"})")
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    _sbx_net_items "$wd" "${line%%#*}" "$f" || return 1
-  done < "$f"
-  return 0
+}
+
+# _sbx_net_split LIST — the items of the comma-separated LIST, one per line,
+# trimmed; empty items are dropped.
+_sbx_net_split() {
+  local items=() i
+  IFS=',' read -r -a items <<< "$1"
+  for i in ${items[@]+"${items[@]}"}; do
+    i="${i#"${i%%[![:space:]]*}"}"; i="${i%"${i##*[![:space:]]}"}"
+    if [[ -n "$i" ]]; then printf '%s\n' "$i"; fi
+  done
 }
 
 # sbx_url_host URL — the allowlist entry for a remote model base URL: its
@@ -554,14 +582,15 @@ sbx_private_addrs() {
 }
 
 # ------------------------------------------------------------ proxy policy
-# sbx_write_proxy_policy OUTDIR — Smokescreen's per-session config
-# (proxy.yaml + acl.yaml) in OUTDIR, from the allowlist file $MERGED, the
-# egress mode $OPEN_EGRESS and the trusted host ports $PROXY_TRUSTED. The
-# semantics are in lib/policy.py.
+# sbx_write_proxy_policy OUTDIR ALLOWLIST OPEN TRUSTED PORT — Smokescreen's
+# per-session config (proxy.yaml + acl.yaml) in OUTDIR, from the allowlist
+# file ALLOWLIST, the egress mode OPEN (1 for @all), the trusted host ports
+# TRUSTED (comma-separated host.containers.internal:PORT) and the proxy's
+# PORT. The semantics are in lib/policy.py.
 sbx_write_proxy_policy() {
   command -v python3 >/dev/null 2>&1 \
     || { echo "error: python3 not found; cannot generate the proxy policy." >&2; return 1; }
-  python3 -I "$SCRIPT_DIR/lib/policy.py" write "$1" "$MERGED" "$OPEN_EGRESS" "$PROXY_TRUSTED" "$PROXY_PORT"
+  python3 -I "$SCRIPT_DIR/lib/policy.py" write "$@"
 }
 
 # ------------------------------------------------------------ probes
@@ -595,19 +624,19 @@ sbx_burp_chained() {
   return 1
 }
 
-# sbx_wait_tcp NET IP PORT... — wait (up to 90s) until every PORT answers on
-# IP, probed from a throwaway container on NET: the exact path a sandboxed
+# sbx_wait_tcp RUNTIME NET IP PORT... — wait (up to 90s) until every PORT
+# answers on IP, probed from a throwaway container on NET: the exact path a sandboxed
 # request takes, so "answered" means "will serve". The alternatives are
 # ruled out: krun (microVM) has no `podman exec`; krun's log channel is too
 # flaky to poll for a startup line; and the host cannot reach a krun
 # container on any network (pasta only bridges container->host). The
 # helper reuses $SBX_IMAGE (already built) with the entrypoint overridden,
-# so sbx-init.sh never runs. It runs under the session's runtime, so under
+# so sbx-init.sh never runs. It runs under the session's RUNTIME, so under
 # krun the raw-socket probe happens inside a guest, not on the host kernel.
 sbx_wait_tcp() {
-  local net="$1" ip="$2"; shift 2
+  local runtime="$1" net="$2" ip="$3"; shift 3
   [[ -n "$ip" ]] || return 1
-  $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network "$net" \
+  $PODMAN run --rm --runtime "$runtime" --network "$net" \
     --read-only --tmpfs /tmp \
     --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint bash \
@@ -690,17 +719,17 @@ sbx_overlay_report() {
   printf '   apply:   git -C %q apply %q\n' "$wd" "$patch"
 }
 
-# sbx_overlay_finish OVL WORKDIR PATCH — after an overlay session: build
-# the patch in a networkless helper (same runtime and image as the
-# sandbox; lib/overlay-diff.sh with the untouched workdir as /lower and
+# sbx_overlay_finish RUNTIME OVL WORKDIR PATCH — after an overlay session:
+# build the patch in a networkless helper (the sandbox's RUNTIME and image;
+# lib/overlay-diff.sh with the untouched workdir as /lower and
 # the overlay as /merged), save it as PATCH and remove the upperdir
 # (whiteouts are owned by a subuid, hence podman unshare). On failure the
 # upperdir is kept and its path printed.
 sbx_overlay_finish() {
-  local ovl="$1" wd="$2" patch="$3"
+  local runtime="$1" ovl="$2" wd="$3" patch="$4"
   OVL_PENDING=""
   echo ">> overlay: building the patch" >&2
-  if ! $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network none \
+  if ! $PODMAN run --rm --runtime "$runtime" --network none \
         --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
         -v "$wd:/lower:O" \
         -v "$wd:/merged:O,upperdir=$ovl/up,workdir=$ovl/wk" \
@@ -743,11 +772,12 @@ sbx_out_finish() {
 }
 
 # ------------------------------------------------------------ relay (-p)
-# sbx_start_relay S SPEC... — start the per-session relay for -p: a fixed-
-# target TCP forwarder (harrbjorn/sbx-relay, socat) on pasta's default net
-# (reaches the host and the external proxy) + the session's --internal net
-# (reaches the sandbox). Each SPEC is LISTEN:HOST:PORT. The sandbox reaches
-# nothing but these ports. Sets RELAY_NAME (for cleanup) and RELAY_IP.
+# sbx_start_relay RUNTIME SPEC... — start the per-session relay RELAY_NAME
+# for -p under RUNTIME and wait until it answers: a fixed-target TCP
+# forwarder (harrbjorn/sbx-relay, socat) on pasta's default net (reaches the
+# host and the external proxy) + the session net NET_NAME (reaches the
+# sandbox). Each SPEC is LISTEN:HOST:PORT. The sandbox reaches nothing but
+# these ports.
 # Listening below 1024 (host:443 etc.) as uid 65534 needs
 # ip_unprivileged_port_start=0 in the relay's own netns. Under krun that
 # sysctl only reaches the host-side netns — the guest kernel keeps 1024 and
@@ -756,28 +786,25 @@ sbx_out_finish() {
 # capless, no-new-privileges and seccomp-filtered, and all guest I/O goes
 # through it.
 sbx_start_relay() {
-  local S="$1"; shift
-  local user=65534:65534
-  [[ "${SBX_RUNTIME:-}" == krun ]] && user=0:0
-  RELAY_NAME="sbx-$S-relay"
+  local runtime="$1"; shift
+  local user=65534:65534 ip ports=() spec
+  [[ "$runtime" == krun ]] && user=0:0
   echo ">> relay $RELAY_NAME: starting (net $NET_NAME; $*)"
   $PODMAN run -d --name "$RELAY_NAME" \
-    "${RUNTIME_ARGS[@]}" \
+    --runtime "$runtime" \
     --network podman --network "$NET_NAME" \
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "$user" \
     --memory 128m --pids-limit 256 \
     harrbjorn/sbx-relay:latest "$@" >/dev/null
-  RELAY_IP="$($PODMAN inspect \
-    -f "{{(index .NetworkSettings.Networks \"$NET_NAME\").IPAddress}}" "$RELAY_NAME")"
-  local ports=() spec
+  ip="$(sbx_container_ip "$RELAY_NAME" "$NET_NAME")"
   for spec in "$@"; do ports+=("${spec%%:*}"); done
-  if sbx_wait_tcp "$NET_NAME" "$RELAY_IP" "${ports[@]}"; then
-    echo ">> relay is up ($RELAY_IP)"
+  if sbx_wait_tcp "$runtime" "$NET_NAME" "$ip" "${ports[@]}"; then
+    echo ">> relay is up ($ip)"
   else
     {
-      echo "error: relay failed to start (no answered connect to $RELAY_IP on ${ports[*]} within 90s)."
+      echo "error: relay failed to start (no answered connect to $ip on ${ports[*]} within 90s)."
       echo "--- last relay log lines:"
       $PODMAN logs "$RELAY_NAME" 2>&1 | tail -5 || true
     } >&2
@@ -785,14 +812,42 @@ sbx_start_relay() {
   fi
 }
 
+# sbx_container_ip NAME NET — the address of container NAME on network NET.
+sbx_container_ip() {
+  $PODMAN inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"
+}
+
 # ------------------------------------------------------------ proxy
-# Start harrbjorn's own egress: merged allowlist → Smokescreen policy →
-# per-session resolv.conf → per-session proxy container → readiness probe.
-# RESOLV_CONF / POLICY_DIR / PROXY_NAME are globals so sbx_cleanup can
-# release them (PROXY_PORT is a top-level constant).
+# harrbjorn's own egress, PROXY_NAME: sbx_proxy_config writes its config,
+# sbx_start_proxy starts it.
+
+# sbx_proxy_config S OPEN TRUSTED ENTRY... — Smokescreen's config for session
+# S in POLICY_DIR (set here; mounted at /config in the proxy), from the
+# allowlist ENTRYs (--net entries + the model endpoint), the egress mode
+# OPEN and the trusted host ports TRUSTED (sbx_write_proxy_policy). The
+# allowlist file is per session: concurrent sessions must not share one —
+# each proxy would load whatever the other session wrote last.
+sbx_proxy_config() {
+  local s="$1" open="$2" trusted="$3" allowlist h; shift 3
+  mkdir -p "$STATE_DIR"
+  allowlist="$STATE_DIR/allowlist-$s.txt"
+  {
+    echo "# merged at $(date -u +%Y-%m-%dT%H:%M:%SZ) by harrbjorn $SBX_USECASE"
+    for h in "$@"; do echo "$h"; done
+  } | sort -u > "$allowlist"
+  POLICY_DIR="$STATE_DIR/proxy-$s"
+  mkdir -p "$POLICY_DIR"
+  sbx_write_proxy_policy "$POLICY_DIR" "$allowlist" "$open" "$trusted" "$PROXY_PORT"
+}
+
+# sbx_start_proxy S RUNTIME NOFILE OPEN [UPSTREAM_PORT] — start PROXY_NAME for
+# session S with the config in POLICY_DIR, under RUNTIME with the nofile
+# limit NOFILE, and wait until it answers. OPEN (1 for @all) is only shown.
+# Without UPSTREAM_PORT it is the sandbox's egress: on pasta's default
+# network (real egress + host.containers.internal) and on the session net
+# NET_NAME (reaches the sandbox).
 #
-# sbx_start_proxy S MODE_TAG [UPSTREAM_PORT] — with UPSTREAM_PORT (-p) the
-# proxy is the external proxy's upstream instead of the sandbox's egress:
+# With UPSTREAM_PORT (-p) the proxy is the external proxy's upstream instead:
 # sandbox → relay → external proxy (Burp) → this proxy → target. It is
 # published on 127.0.0.1:UPSTREAM_PORT only (the external proxy on the host
 # reaches it there, the LAN does not) and sits on pasta's default network
@@ -802,63 +857,34 @@ sbx_start_relay() {
 # resolves and connects itself, so the ACL and IP filter hold for the
 # address it dials; the external proxy's own lookups do not matter.
 sbx_start_proxy() {
-  local S="$1" MODE_TAG="$2" UPSTREAM_PORT="${3:-}" MERGED
-
-  # --------------------------------------------------------- allowlist
-  # Per-session allowlist: --net entries + the model endpoint (NET_ENTRIES,
-  # sbx_main). Concurrent sessions must not share one file — each proxy
-  # loads whatever the other session wrote last. The host ports are not
-  # entries (PROXY_TRUSTED).
-  mkdir -p "$STATE_DIR"
-  MERGED="$STATE_DIR/allowlist-$S.txt"
-  {
-    echo "# merged at $(date -u +%Y-%m-%dT%H:%M:%SZ) by harrbjorn $SBX_USECASE"
-    for h in ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"}; do echo "$h"; done
-  } | sort -u > "$MERGED"
-
-  # -------------------------------------------------------- proxy policy
-  # Smokescreen config (proxy.yaml + acl.yaml), generated from the
-  # allowlist + egress mode + trusted host; mounted at /config in the proxy. Generation failure aborts before any session resource leaks
-  # (the EXIT trap cleans up what exists so far).
-  POLICY_DIR="$STATE_DIR/proxy-$S"
-  mkdir -p "$POLICY_DIR"
-  if [[ -n "$UPSTREAM_PORT" ]]; then
-    PROXY_TRUSTED="" sbx_write_proxy_policy "$POLICY_DIR" || exit 1   # host ports: relay only
-  else
-    sbx_write_proxy_policy "$POLICY_DIR" || exit 1
-  fi
-
-  # ------------------------------------------------------------- proxy
-  # Per-session proxy: one hop on pasta's default network (real egress +
-  # host.containers.internal), one hop on the session's internal network
-  # (reaches the sandbox).
-  #
-  # resolv.conf is bind-mounted, not left to the networks: a multi-homed
-  # container's resolv.conf comes from the internal net, whose nameserver
-  # (aardvark) answers NXDOMAIN for every external name — and glibc treats
-  # the *first* nameserver's answer as final, no fallback. The host's real
-  # upstream servers are the proxy's only nameservers. (No search domains:
-  # the proxy only looks up fully qualified names; host.containers.internal
-  # comes from /etc/hosts, not DNS.)
-  local DNS
-  DNS="$(sbx_uplink_dns)" || true
-  if [[ -z "$DNS" ]]; then
+  local s="$1" runtime="$2" nofile="$3" open="$4" upstream="${5:-}"
+  local dns ns tag="" ip ready=0 _
+  # resolv.conf (RESOLV_CONF) is bind-mounted, not left to the networks: a
+  # multi-homed container's resolv.conf comes from the internal net, whose
+  # nameserver (aardvark) answers NXDOMAIN for every external name — and
+  # glibc treats the *first* nameserver's answer as final, no fallback. The
+  # host's real upstream servers are the proxy's only nameservers. (No
+  # search domains: the proxy only looks up fully qualified names;
+  # host.containers.internal comes from /etc/hosts, not DNS.)
+  dns="$(sbx_uplink_dns)" || true
+  if [[ -z "$dns" ]]; then
     echo "error: could not determine the host's upstream DNS; the proxy would be blind to external names." >&2
     exit 1
   fi
-  RESOLV_CONF="$STATE_DIR/resolv-$S.conf"
+  RESOLV_CONF="$STATE_DIR/resolv-$s.conf"
   {
     echo "# per-session proxy nameservers (written by harrbjorn $SBX_USECASE)"
-    while IFS= read -r ns; do echo "nameserver $ns"; done <<< "$DNS"
+    while IFS= read -r ns; do echo "nameserver $ns"; done <<< "$dns"
   } > "$RESOLV_CONF"
   local nets=(--network podman --network "$NET_NAME") where="net $NET_NAME"
-  if [[ -n "$UPSTREAM_PORT" ]]; then
-    nets=(--network podman -p "127.0.0.1:$UPSTREAM_PORT:$PROXY_PORT")
-    where="127.0.0.1:$UPSTREAM_PORT, upstream of the external proxy"
+  if [[ -n "$upstream" ]]; then
+    nets=(--network podman -p "127.0.0.1:$upstream:$PROXY_PORT")
+    where="127.0.0.1:$upstream, upstream of the external proxy"
   fi
-  echo ">> proxy $PROXY_NAME: starting ($where${MODE_TAG/, external proxy/}, dns: $(printf '%s' "$DNS" | tr '\n' ' '))"
+  if (( open )); then tag=", open network"; fi
+  echo ">> proxy $PROXY_NAME: starting ($where$tag, dns: $(printf '%s' "$dns" | tr '\n' ' '))"
   if ! $PODMAN run -d --name "$PROXY_NAME" \
-    "${RUNTIME_ARGS[@]}" \
+    --runtime "$runtime" \
     --userns=keep-id:uid=1000,gid=1000 \
     "${nets[@]}" \
     -v "$RESOLV_CONF:/etc/resolv.conf:ro,z" \
@@ -866,11 +892,11 @@ sbx_start_proxy() {
     --read-only --tmpfs /tmp \
     --cap-drop ALL --security-opt no-new-privileges \
     --user 65534:65534 \
-    --memory 256m --pids-limit 128 --ulimit "nofile=$SBX_NOFILE:$SBX_NOFILE" \
+    --memory 256m --pids-limit 128 --ulimit "nofile=$nofile:$nofile" \
     harrbjorn/sbx-proxy:latest \
     --config-file /config/proxy.yaml >/dev/null; then
-    if [[ -n "$UPSTREAM_PORT" ]]; then
-      echo "error: -p: could not publish harrbjorn's proxy on 127.0.0.1:$UPSTREAM_PORT (in use by another -p session? set SBX_UPSTREAM_PORT)." >&2
+    if [[ -n "$upstream" ]]; then
+      echo "error: -p: could not publish harrbjorn's proxy on 127.0.0.1:$upstream (in use by another -p session? set SBX_UPSTREAM_PORT)." >&2
     fi
     exit 1
   fi
@@ -878,20 +904,18 @@ sbx_start_proxy() {
   # fails Validate never binds the socket, so the deadline fires and the
   # error path below does the rest. The upstream proxy is not on the
   # session net; the host reaches it on the published port.
-  local PROXY_IP ready=0 _
-  if [[ -n "$UPSTREAM_PORT" ]]; then
-    PROXY_IP="127.0.0.1:$UPSTREAM_PORT"
-    for _ in $(seq 1 180); do sbx_http_probe "http://$PROXY_IP/" && { ready=1; break; }; sleep 0.5; done
+  if [[ -n "$upstream" ]]; then
+    ip="127.0.0.1:$upstream"
+    for _ in $(seq 1 180); do sbx_http_probe "http://$ip/" && { ready=1; break; }; sleep 0.5; done
   else
-    PROXY_IP="$($PODMAN inspect \
-      -f "{{(index .NetworkSettings.Networks \"$NET_NAME\").IPAddress}}" "$PROXY_NAME")"
-    sbx_wait_tcp "$NET_NAME" "$PROXY_IP" "$PROXY_PORT" && ready=1
+    ip="$(sbx_container_ip "$PROXY_NAME" "$NET_NAME")"
+    sbx_wait_tcp "$runtime" "$NET_NAME" "$ip" "$PROXY_PORT" && ready=1
   fi
   if (( ready )); then
     echo ">> proxy is up"
   else
     {
-      echo "error: proxy failed to start (no answer from $PROXY_IP within 90s)." >&2
+      echo "error: proxy failed to start (no answer from $ip within 90s)." >&2
       echo "--- last proxy log lines:" >&2
       $PODMAN logs "$PROXY_NAME" 2>&1 | tail -5 >&2 || true
       echo "  (rerun to reproduce; the proxy container is removed on exit)" >&2
@@ -901,47 +925,40 @@ sbx_start_proxy() {
 }
 
 # ----------------------------------------------------------------- runtime
-# SBX_RUNTIME (env/.env) selects the OCI runtime for BOTH session containers
-# (sandbox and proxy): krun (default — microVM via KVM, own kernel), runsc
-# (gVisor) or crun (plain container, explicit opt-in only). The wrapper fails
-# hard if the chosen runtime is unavailable — never a silent downgrade to
-# crun: with krun the boundary is the guest kernel against a capless,
-# seccomp-filtered VMM process, and a quiet fallback would drop it without
-# saying so. Fills RUNTIME_ARGS (caller's local) for the `podman run` lines.
+# sbx_check_runtime RUNTIME — fail with a message unless the OCI runtime
+# RUNTIME (SBX_RUNTIME) is usable: krun (default — microVM via KVM, own
+# kernel), runsc (gVisor) or crun (plain container, explicit opt-in only).
+# It runs every session container: sandbox, proxy, relay, probes and the
+# overlay helper. Never a silent downgrade to crun: with krun the boundary
+# is the guest kernel against a capless, seccomp-filtered VMM process, and a
+# quiet fallback would drop it without saying so.
 sbx_check_runtime() {
-  local bin
-  case "$SBX_RUNTIME" in
+  case "$1" in
     krun)
-      bin="$(command -v krun || true)"
-      if [[ -z "$bin" ]]; then
+      if ! command -v krun >/dev/null 2>&1; then
         echo "error: SBX_RUNTIME=krun but the krun OCI runtime is not installed (Fedora: dnf install crun-krun)." >&2
-        exit 1
+        return 1
       fi
       if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
         echo "error: SBX_RUNTIME=krun but /dev/kvm is not accessible (KVM required — check virtualization support, or set SBX_RUNTIME=crun)." >&2
-        exit 1
+        return 1
       fi
-      RUNTIME_ARGS=(--runtime krun)
       ;;
     runsc)
-      bin="$(command -v runsc || true)"
-      if [[ -z "$bin" ]]; then
+      if ! command -v runsc >/dev/null 2>&1; then
         echo "error: SBX_RUNTIME=runsc but the runsc (gVisor) runtime is not installed." >&2
-        exit 1
+        return 1
       fi
-      RUNTIME_ARGS=(--runtime runsc)
       ;;
     crun)
-      bin="$(command -v crun || true)"
-      if [[ -z "$bin" ]]; then
+      if ! command -v crun >/dev/null 2>&1; then
         echo "error: SBX_RUNTIME=crun but crun is not installed." >&2
-        exit 1
+        return 1
       fi
-      RUNTIME_ARGS=(--runtime crun)
       ;;
     *)
-      echo "error: invalid SBX_RUNTIME '$SBX_RUNTIME' (must be krun, runsc or crun)." >&2
-      exit 1
+      echo "error: invalid SBX_RUNTIME '$1' (must be krun, runsc or crun)." >&2
+      return 1
       ;;
   esac
 }
@@ -1057,7 +1074,8 @@ sbx_main() {
     echo "warn: SBX_OPEN_NETWORK is ignored; egress follows --net (open egress: --net @all)." >&2
   fi
   local OPEN_EGRESS=0
-  sbx_resolve_net "$WORKDIR_ABS" ${NET_ARGS[@]+"${NET_ARGS[@]}"} || exit 1
+  sbx_resolve_net "$WORKDIR_ABS" NET_ENTRIES HOST_PORTS OPEN_EGRESS NET_SETS \
+    ${NET_ARGS[@]+"${NET_ARGS[@]}"} || exit 1
   # OCI runtime: krun (microVM, default) / runsc / crun. Checked hard in
   # sbx_check_runtime (below, after the podman checks) — no silent fallback.
   local SBX_RUNTIME="${SBX_RUNTIME:-krun}"
@@ -1256,9 +1274,6 @@ sbx_main() {
   fi
 
   # ----------------------------------------------------------- podman check
-  # PODMAN is global: the EXIT trap (sbx_cleanup) runs after this function
-  # has returned, and still needs the runtime name.
-  PODMAN="${PODMAN:-podman}"
   if ! command -v "$PODMAN" >/dev/null 2>&1; then
     echo "error: podman not found in PATH." >&2
     exit 1
@@ -1276,7 +1291,8 @@ sbx_main() {
   # Fails hard, before any session resource is created, when the chosen
   # runtime or /dev/kvm is unavailable — a quiet fallback to crun would drop
   # the VM boundary without saying so.
-  sbx_check_runtime
+  sbx_check_runtime "$SBX_RUNTIME" || exit 1
+  RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
   echo ">> runtime: $SBX_RUNTIME"
 
   # ------------------------------------------------------------- session id
@@ -1291,32 +1307,22 @@ sbx_main() {
   sbx_reap_orphans
 
   # ------------------------------------------------------------ build
-  # Extra CAs reach the builds as the build secret sbx_ca (RUN
-  # --mount=type=secret in the Dockerfiles' HTTPS steps): trusted for the
-  # fetches only, never written to a layer.
+  # Extra CAs reach the builds as a build secret (sbx_build_image).
   if [[ -n "$CA_PEM" ]]; then
     mkdir -p "$STATE_DIR"
     BUILD_CA="$STATE_DIR/build-ca-$S.pem"
     (umask 077; printf '%s\n' "$CA_PEM" > "$BUILD_CA")
   fi
-  build_image() {
-    local img="$1" ctx="$2" secret=()
-    [[ -n "$BUILD_CA" ]] && secret=(--secret "id=sbx_ca,src=$BUILD_CA")
-    if [[ "$REBUILD" -eq 1 ]] || ! image_exists "$img"; then
-      echo ">> building $img"
-      $PODMAN build ${secret[@]+"${secret[@]}"} -t "$img" "$SCRIPT_DIR/$ctx"
-    fi
-  }
   # pentest is built FROM harrbjorn/code, so code must exist first.
   if [[ "$SBX_CONTEXT" == "pentest" ]]; then
-    build_image harrbjorn/code:latest code
+    sbx_build_image harrbjorn/code:latest code "$REBUILD" "$BUILD_CA"
   fi
-  build_image "$SBX_IMAGE" "$SBX_CONTEXT"
+  sbx_build_image "$SBX_IMAGE" "$SBX_CONTEXT" "$REBUILD" "$BUILD_CA"
   # Smokescreen always (with -p as the external proxy's upstream); the relay
   # only with -p.
-  build_image harrbjorn/sbx-proxy:latest proxy
+  sbx_build_image harrbjorn/sbx-proxy:latest proxy "$REBUILD" "$BUILD_CA"
   if [[ -n "$EXT_PROXY" ]]; then
-    build_image harrbjorn/sbx-relay:latest relay
+    sbx_build_image harrbjorn/sbx-relay:latest relay "$REBUILD" "$BUILD_CA"
   fi
   if [[ -n "$BUILD_CA" ]]; then rm -f "$BUILD_CA"; BUILD_CA=""; fi
 
@@ -1326,16 +1332,22 @@ sbx_main() {
   # the relay to the external proxy, whose upstream is harrbjorn's proxy.
   $PODMAN network create --internal "$NET_NAME" >/dev/null
   PROXY_NAME="sbx-$S-proxy"
+  local RELAY_IP=""
   if [[ -n "$EXT_PROXY" ]]; then
-    sbx_start_relay "$S" "${RELAY_SPECS[@]}"
-    sbx_start_proxy "$S" "$MODE_TAG" "$SBX_UPSTREAM_PORT"
+    RELAY_NAME="sbx-$S-relay"
+    sbx_start_relay "$SBX_RUNTIME" "${RELAY_SPECS[@]}"
+    RELAY_IP="$(sbx_container_ip "$RELAY_NAME" "$NET_NAME")"
+    # The host ports go through the relay only, never through Smokescreen.
+    sbx_proxy_config "$S" "$OPEN_EGRESS" "" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
+    sbx_start_proxy "$S" "$SBX_RUNTIME" "$SBX_NOFILE" "$OPEN_EGRESS" "$SBX_UPSTREAM_PORT"
     if ! sbx_burp_chained "$PROXY_NAME" "$ext_from_host"; then
       echo "error: -p: $EXT_PROXY does not send requests on to harrbjorn's proxy (canary never arrived). Make it the external proxy's upstream — in Burp: Settings > Network > Connections > Upstream proxy servers: destination host *, proxy 127.0.0.1:$SBX_UPSTREAM_PORT. Fail-closed: session not started." >&2
       exit 1
     fi
     echo ">> external proxy sends on to harrbjorn's proxy (canary seen)"
   else
-    sbx_start_proxy "$S" "$MODE_TAG"
+    sbx_proxy_config "$S" "$OPEN_EGRESS" "$PROXY_TRUSTED" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
+    sbx_start_proxy "$S" "$SBX_RUNTIME" "$SBX_NOFILE" "$OPEN_EGRESS"
   fi
 
   # ------------------------------------------------- agent HOME (per session)
@@ -1497,7 +1509,7 @@ sbx_main() {
 
   echo ">> session $SESSION_ID kept: resume with --resume (most recent) or --resume=$SESSION_ID" >&2
   if [[ "$WORK" == overlay ]]; then
-    sbx_overlay_finish "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \
+    sbx_overlay_finish "$SBX_RUNTIME" "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \
       || { (( rc )) || rc=1; }
   fi
   if [[ -n "$OUT_DIR" ]]; then sbx_out_finish "$OUT_DIR"; fi
