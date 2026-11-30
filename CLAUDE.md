@@ -1,59 +1,70 @@
 # CLAUDE.md — harrbjorn
 
-Isolert rootless Podman-sandbox for autonome agenter (Claude Code, pi). Én CLI
-(`harrbjorn`, som setter kontrakten per usecase), to usecases (`code` /
-`security`), delt isolasjonskjern i `lib/` (inngang `lib/sandbox.sh`, én modul
-per tema) og ett bilde per usecase.
+Isolated rootless Podman sandbox for autonomous agents (Claude Code, pi). One
+CLI (`harrbjorn`, which sets the contract per usecase), two usecases (`code` /
+`security`), a shared isolation core in `lib/` (entry point `lib/sandbox.sh`,
+one module per topic) and one image per usecase.
 
-## Bilder må bygges på nytt ved endringer
+## Language
 
-`sbx_build_image` i `lib/runtime.sh` bygger **bare** hvis bildet mangler, med mindre
-`--rebuild` gis. Endringer i kilde som bakker inn i bildene — `code/sbx-init.sh`,
-`code/Dockerfile`, `pentest/Dockerfile`, `proxy/Dockerfile`, `relay/Dockerfile`,
-`relay/relay.sh` — **propagerer ikke**
-til allerede bygd bilder. Et eksisterende bilde er stale så lenge det ikke bygges
-på nytt, selv om kilde har endret seg.
+English is the language for all code (comments and tests included), docs and
+commit messages.
 
-Konsekvens:
+## Images must be rebuilt after changes
 
-- `harrbjorn/pentest:latest` bygger `FROM harrbjorn/code:latest`, så endringer i
-  code-bildet (f.eks. `code/sbx-init.sh`) plukkes opp av pentest **kun** når pentest
-  bygges på nytt *etter* code.
-- Hvis du endrer kode som bakker inn i bildene, bygg **begge** bildene på nytt
-  (i riktig rekkefølge: code først, deretter pentest), eller bruk `--rebuild`:
+`sbx_build_image` in `lib/runtime.sh` builds **only** when the image is
+missing, unless `--rebuild` is given. Changes to sources baked into the
+images — `code/sbx-init.sh`, `code/Dockerfile`, `pentest/Dockerfile`,
+`proxy/Dockerfile`, `relay/Dockerfile`, `relay/relay.sh` — do **not
+propagate** to images already built. An existing image is stale until it is
+rebuilt, even when its source has changed.
+
+Consequences:
+
+- `harrbjorn/pentest:latest` builds `FROM harrbjorn/code:latest`, so changes
+  to the code image (e.g. `code/sbx-init.sh`) reach pentest **only** when
+  pentest is rebuilt *after* code.
+- If you change something baked into the images, rebuild **both** (in order:
+  code first, then pentest), or use `--rebuild`. Run it from a project
+  directory, not the repo: the workdir guard refuses the harrbjorn repo.
 
   ```
-  harrbjorn code --rebuild        # bygger code:latest
-  harrbjorn security --rebuild    # bygger code:latest + pentest:latest
+  harrbjorn code --rebuild true       # builds code:latest + sbx-proxy:latest
+  harrbjorn security --rebuild true   # builds code:latest + pentest:latest + sbx-proxy:latest
   ```
 
-Eksempel på feilen dette forårsaker: Burp-CA auto-install (kjenner du igjen via
-`>> Burp CA installed from …/cert` på stderr) ble lagt inn i `code/sbx-init.sh`,
-code-bildet ble bygd, men det stale pentest-bildet gjentegnet ikke — `code`-modus
-fungerte, `security`-modus ga feil med «self-signed certificate» på `curl` gjennom
-`-p`.
+  `sbx-relay:latest` is only built with `-p` (a relay change needs
+  `--rebuild -p HOST:PORT`).
 
-## Testdekning og red-green
+An example of the failure this causes: the Burp CA auto-install (recognised
+by `>> Burp CA installed from …/cert` on stderr) was added to
+`code/sbx-init.sh` and the code image was rebuilt, but the stale pentest
+image did not pick it up — `code` mode worked, `security` mode failed with
+"self-signed certificate" on `curl` through `-p`.
 
-Koden skal være dekket av testcases — ikke la nye endringer eller fixer stå uten
-test. Ved utvikling bruker du **red-green** (test først):
+## Test coverage and red-green
 
-1. **Red:** Skriv en test som feiler mot den oppfølgende endringen/feilen.
-2. **Green:** Skriv så lite kode som mulig for at testen passerer — minimalt, ikke for mye.
-3. (Ren: refaktor mens alt fortsatt er grønt.)
+The code must be covered by tests — never leave a new change or fix without
+one. Develop **red-green** (test first):
 
-Testene ligger i `tests/`. Bash-testene kjøres som bash (ingen
-testrunner-rammeverk), Python-koden i `lib/*.py` testes med `unittest`:
+1. **Red:** Write a test that fails against the intended change or the bug.
+2. **Green:** Write as little code as possible to make it pass — minimal, no
+   more.
+3. (Refactor while everything stays green.)
 
-- Enhetstester er self-contained (bash + python3, ingen podman/nettverk) — kjør
-  alle med `bash tests/run-unit.sh`, eller én, f.eks. `bash tests/test-net.sh`.
-- Integrasjonstester krever podman + KVM — `bash tests/test-proxy-integration.sh`.
-  `tests/test-cli-integration.sh` kjører CLI-en slik en bruker gjør.
+The tests live in `tests/`. The bash tests run as plain bash (no test
+framework); the Python code in `lib/*.py` is tested with `unittest`:
 
-En endring er ikke ferdig før den korrespondende testen passerer; en ny bug som
-fikses skal fange bug-en først (red) og deretter låse den (green).
+- Unit tests are self-contained (bash + python3, no podman/network) — run
+  them all with `bash tests/run-unit.sh`, or one, e.g.
+  `bash tests/test-net.sh`.
+- Integration tests need podman + KVM — `bash tests/test-proxy-integration.sh`.
+  `tests/test-cli-integration.sh` runs the CLI the way a user does.
 
-## Arbeidsflyt
+A change is not done until its test passes; a bug being fixed is caught by a
+test first (red) and then locked in (green).
 
-Opprett en branch og gjør arbeidet der. Merge til main skjer ikke av deg —
-brukeren avgjør når det skal merges.
+## Workflow
+
+Create a branch and do the work there. You do not merge to main — the user
+decides when to merge.
