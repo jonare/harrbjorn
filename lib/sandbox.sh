@@ -395,9 +395,14 @@ sbx_caps_widened() {
 # The proxy needs these as its only nameservers (not the loopback stubs in
 # /etc/resolv.conf, not the internal net's aardvark). Stub/loopback
 # addresses are filtered at every layer.
+#
+# Every host-side python3 runs with -I (isolated): sbx_main runs from the
+# user's cwd, normally the workdir, and `python3 -c` / `python3 -` would
+# otherwise import from it before the stdlib — a json.py the agent left
+# there would run on the host. -I also ignores PYTHON* and user site.
 sbx_uplink_dns() {
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c '
+    python3 -I -c '
 import json, subprocess, sys
 try:
     data = json.loads(subprocess.run(
@@ -563,7 +568,7 @@ _sbx_resolve() { getent ahosts "$1" 2>/dev/null | awk '!seen[$1]++ { print $1 }'
 # exceptions. Never loopback or link-local: the proxy itself, the host
 # (169.254.1.2, only through its trusted ports) and cloud metadata.
 sbx_private_addrs() {
-  _sbx_resolve "$1" | python3 -c '
+  _sbx_resolve "$1" | python3 -I -c '
 import ipaddress, sys
 nets = [ipaddress.ip_network(n) for n in
         ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
@@ -605,7 +610,7 @@ sbx_write_proxy_policy() {
   local out="$1"
   command -v python3 >/dev/null 2>&1 \
     || { echo "error: python3 not found; cannot generate the proxy policy." >&2; return 1; }
-  python3 - "$MERGED" "$OPEN_EGRESS" "$PROXY_TRUSTED" "$out" "$PROXY_PORT" <<'PY'
+  python3 -I - "$MERGED" "$OPEN_EGRESS" "$PROXY_TRUSTED" "$out" "$PROXY_PORT" <<'PY'
 import ipaddress, re, sys
 
 merged, open_mode, trusted_csv, outdir, port = sys.argv[1:6]
@@ -848,7 +853,10 @@ SBX_OVERLAY_SENSITIVE_RE='(^|/)(\.envrc|\.env|[Mm]akefile|GNUmakefile|[Jj]ustfil
 
 # sbx_overlay_report PATCH WORKDIR — host-side summary of an overlay
 # patch: diffstat, paths to review before applying (sensitive names,
-# executables, symlinks) and the apply command. Only parses the patch.
+# executables, symlinks) and the apply command. Only parses the patch,
+# and from / (PATCH must be absolute): run from the workdir, git would load
+# its repo config, which the agent may control (see --work rw), and with a
+# TTY on stdout start its pager.
 sbx_overlay_report() {
   local patch="$1" wd="$2" rec line p flagged=()
   # Paths are agent-chosen: control characters (terminal escapes that could
@@ -856,17 +864,17 @@ sbx_overlay_report() {
   while IFS= read -r -d '' rec; do
     p="${rec#*$'\t'*$'\t'}"
     [[ "$p" =~ $SBX_OVERLAY_SENSITIVE_RE ]] && flagged+=("${p//[[:cntrl:]]/?}")
-  done < <(git apply --numstat -z "$patch")
+  done < <(git -C / apply --numstat -z "$patch")
   while IFS= read -r line; do
     if [[ "$line" =~ ^\ (create\ mode|mode\ change\ [0-7]+\ =\>)\ (100755|120000)\ (.*)$ ]]; then
       p="${BASH_REMATCH[3]//[[:cntrl:]]/?}"
       if [[ "${BASH_REMATCH[2]}" == 100755 ]]; then flagged+=("$p (executable)")
       else flagged+=("$p (symlink)"); fi
     fi
-  done < <(git apply --summary "$patch")
+  done < <(git -C / apply --summary "$patch")
   echo ">> overlay: the workdir was not touched; the agent's changes are a patch"
   echo "   (files ignored by .gitignore and nested repositories are not included):"
-  git apply --stat "$patch" | sed 's/^/   /'
+  git -C / apply --stat "$patch" | sed 's/^/   /'
   if (( ${#flagged[@]} )); then
     echo "   review before applying — the host runs or follows these:"
     printf '     ! %s\n' "${flagged[@]}"
