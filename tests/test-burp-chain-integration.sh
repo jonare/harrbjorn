@@ -21,7 +21,8 @@
 #  1. Smokescreen publisert kun på hostens loopback, kun på podman-nettet
 #  2. tillatt mål (IP-literal, CONNECT og ren HTTP) nås gjennom kjeden
 #  3. enforce: navn utenfor allowlisten og loopback avvises
-#  4. open (--net @all): loopback avvises av IP-filteret, tillatt mål nås
+#  4. open (--net @all): IP-filteret slipper også loopback gjennom (@all er
+#     alt), tillatt mål nås
 #  5. kanarisjekken: kjedet Burp godkjennes, direkte Burp avvises (begge
 #     moduser)
 #
@@ -112,8 +113,13 @@ out="$(via "$B_ENF" http://127.0.0.1:9/)"
 assert_match    "3: enforce: loopback avvist"                 'X-Smokescreen-Error' "$out"
 
 # ---- 4. open ----------------------------------------------------------------
+# Ingenting lytter på proxyens egen 127.0.0.1:9, så svaret er en feil; det
+# som sjekkes, er at IP-filteret ikke stoppet den og at proxyen slapp den
+# gjennom.
 out="$(via "$B_OPEN" http://127.0.0.1:9/)"
-assert_match "4: open: loopback avvist av IP-filteret" 'X-Smokescreen-Error: [^[:cntrl:]]*Not Global Unicast' "$out"
+assert_no_match "4: open: loopback ikke stoppet av IP-filteret" 'Not Global Unicast' "$out"
+assert_match "4: open: proxyen slipper loopback gjennom" '"allow":true[^}]*"requested_host":"127\.0\.0\.1:9"' \
+  "$($PODMAN logs "$ID-open" 2>&1 | grep CANONICAL-PROXY-DECISION)"
 assert_match "4: open: tillatt mål nås"                origin-home "$(via "$B_OPEN" "http://$O_IP:8080/")"
 
 # ---- 5. kanarisjekken -------------------------------------------------------
