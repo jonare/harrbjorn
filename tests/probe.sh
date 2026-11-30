@@ -16,11 +16,15 @@
 #   HDR:   <response header as it was sent>
 #   BODY_BEGIN / BODY_END  (body bytes as base64, one line —
 #                           byte-exact; base64 -d gives the body)
+#
+# PROBE_CONN=FILE talks to FILE instead of the proxy: the request is written
+# there and nothing answers. For tests/test-probe.sh, which runs on the host
+# without network.
 set -u
 IP="$1"; MODE="$2"; shift 2
 P=3128
 
-exec 3<>/dev/tcp/"$IP"/"$P" 2>/dev/null || { echo "TCP_CONNECT_FAILED"; exit 1; }
+exec 3<>"${PROBE_CONN:-/dev/tcp/$IP/$P}" 2>/dev/null || { echo "TCP_CONNECT_FAILED"; exit 1; }
 
 SC="" CL=""
 # Read the status line + headers up to the blank line; remember the status
@@ -73,7 +77,7 @@ case "$MODE" in
     ;;
   get)
     url="$1"
-    host="${3:-$(host_of "$url")}"
+    host="${2:-$(host_of "$url")}"
     printf 'GET %s HTTP/1.1\r\nHost: %s\r\nProxy-Connection: close\r\n\r\n' \
       "$url" "$host" >&3
     read_headers

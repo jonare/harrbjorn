@@ -52,6 +52,16 @@ assert_match  "with model: logged"                 '>> model: m at https://llm\.
 find_call PR run --entrypoint bash --network "$SESSION_NET"
 assert_opt "probe: same runtime as the sandbox"    PR --runtime crun
 
+# ------------------------------------------------- session files removed on exit
+# The proxy's per-session files in .sandbox go with the session (the EXIT
+# trap); the reaper is only for sessions that never ran it.
+run_main true
+for f in 'allowlist-*' 'resolv-*' 'proxy-*'; do
+  if compgen -G "$HR/.sandbox/$f" >/dev/null; then
+    bad "cleanup: no $f left" "$(cd "$HR/.sandbox" && echo $f)"
+  else ok "cleanup: no $f left"; fi
+done
+
 # ------------------------------------------------------- workdir guard wired
 run_main -w "$HH" true
 assert_ne      "workdir: -w \$HOME refused"           0 "$MAIN_RC"

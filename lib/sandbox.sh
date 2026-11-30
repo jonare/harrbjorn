@@ -141,10 +141,9 @@ sbx_reap_orphans() {
   # Age-gated: a session under an hour may still be between writing the
   # file and mounting it; a live older session keeps its mount alive
   # through the underlying inode either way.
-  find "$STATE_DIR" -maxdepth 1 \
-    \( -name 'resolv-*.conf' -o -name 'allowlist-*.txt' \) -mmin +60 -delete \
+  find "$STATE_DIR" -maxdepth 1 -name 'resolv-*.conf' -mmin +60 -delete \
     >/dev/null 2>&1 || true
-  # Stale per-session proxy policy dirs (crashed sessions).
+  # Stale per-session proxy policy dirs, allowlist included (crashed sessions).
   find "$STATE_DIR" -maxdepth 1 -type d -name 'proxy-*' -mmin +60 \
     -exec rm -rf -- {} + >/dev/null 2>&1 || true
 }

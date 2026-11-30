@@ -60,6 +60,10 @@ echo SBX_PIDS=4096 > "$HR/.env"
 run_cli security true
 pentest_run SR
 assert_opt   "security: .env wins over the preset"   SR --pids-limit 4096
+cp "$T_REPO/.env.example" "$HR/.env"
+run_cli security true
+pentest_run SR
+assert_opt   "security: .env.example keeps the preset" SR --pids-limit 2048
 rm -f "$HR/.env"
 
 # ---------------------------------------------------------------- help text

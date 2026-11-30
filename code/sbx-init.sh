@@ -13,7 +13,7 @@ set -u
 python3 - <<'PYEOF' || echo "warn: failed to pre-seed agent HOME; first-run wizard will appear." >&2
 import json, os, shutil, sys
 
-# HOME is set by the wrapper (-e HOME=/home/agent); the model arrives as
+# HOME is set by harrbjorn (-e HOME=/home/agent); the model arrives as
 # SBX_MODEL_* env vars (from the host's env/.env).
 home = os.environ.get("HOME", "/home/agent")
 
@@ -185,7 +185,7 @@ PYEOF
 #    The fetch bypasses the proxy env (--noproxy): the endpoint is served by
 #    the listener itself, and sending it through the proxy would loop. Any
 #    failure (no answer, not a certificate) is a silent skip: a non-Burp
-#    external proxy needs no CA, and the wrapper already proved the port
+#    external proxy needs no CA, and harrbjorn already proved the port
 #    answers (fail-closed).
 # The rootfs is read-only, so they are installed as a combined bundle
 # (system store + CAs) in $HOME, fresh on every run — the file lives in
