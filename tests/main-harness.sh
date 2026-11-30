@@ -2,29 +2,34 @@
 # tests/main-harness.sh — hermetic harness for unit tests of sbx_main.
 #
 # Source after tests/lib.sh. Builds, under $T_TMP:
-#   repo/   copy of lib/*.sh + net/ sets (SCRIPT_DIR; .sandbox/ lands here)
+#   repo/   copy of lib/ (*.sh, *.py) + net/ sets (SCRIPT_DIR; .sandbox/ lands here)
 #   home/   fake $HOME;  home/proj = default workdir
-#   bin/    fake crun + resolvectl first in PATH
+#   bin/    fake podman, crun and resolvectl first in PATH
 # and provides run_main ARGS... which runs sbx_main (code usecase, crun,
-# fake podman; the caller's env passes through) in a subshell, logging
-# podman calls to $PLOG. Exit status in $MAIN_RC, stderr in $MAIN_ERR,
-# stdout in $MAIN_OUT. Name lookups (_sbx_resolve) never hit DNS: they
-# return $FAKE_RESOLVE (space-separated addresses), empty by default.
+# fake podman; the caller's env passes through) in a subshell. Exit status
+# in $MAIN_RC, stderr in $MAIN_ERR, stdout in $MAIN_OUT. The podman calls
+# are logged to $PLOG (tests/fake-podman), read with the helpers of
+# tests/podman-log.sh. Name lookups (_sbx_resolve) never hit DNS: they
+# return $FAKE_RESOLVE (space-separated addresses), empty by default. The
+# external-proxy canary (sbx_burp_chained) is logged as the call
+# `burp-chained PROXY EXTERNAL` and answers $FAKE_BURP_CHAINED_RC (0).
 #
-# Helpers: plog_has PATTERN (grep -F on the podman log), sandbox_run (the
-# final `podman run` line of the sandbox container).
+# sandbox_run ARR, proxy_run ARR, relay_run ARR: fill ARR with the
+# session's `podman run` of the sandbox, the proxy or the relay.
 
 HR="$T_TMP/repo"; HH="$T_TMP/home"; HB="$T_TMP/bin"; PLOG="$T_TMP/podman.log"
 mkdir -p "$HR/lib" "$HH/proj" "$HB"
-cp "$T_REPO"/lib/*.sh "$HR/lib/"
+cp "$T_REPO"/lib/*.sh "$T_REPO"/lib/*.py "$HR/lib/"
 cp -r "$T_REPO/net" "$HR/"
 cp "$T_REPO/tests/fake-podman" "$HB/podman"
 printf '#!/bin/sh\nexit 0\n' > "$HB/crun"
 printf '#!/bin/sh\necho %s\n' "'[{\"currentServer\":{\"addressString\":\"192.0.2.53\"},\"servers\":[]}]'" > "$HB/resolvectl"
 chmod +x "$HB/podman" "$HB/crun" "$HB/resolvectl"
+source "$T_REPO/tests/podman-log.sh"
 
 # shellcheck disable=SC2034  # MAIN_ERR/MAIN_RC/MAIN_OUT are read by the sourcing tests
 run_main() {
+  rm -rf "$PLOG" "$PLOG".env-* "$PLOG".secret-* "$PLOG.config"
   : > "$PLOG"
   MAIN_ERR="$(
     cd "$HH/proj" &&
@@ -37,12 +42,14 @@ run_main() {
       sbx_tcp_probe() { return "${FAKE_TCP_PROBE_RC:-0}"; }
       sbx_http_probe() { return 0; }
       _sbx_resolve() { [[ -z "${FAKE_RESOLVE:-}" ]] || printf "%s\n" $FAKE_RESOLVE; }
-      sbx_burp_chained() { echo "burp-chained $*" >> "$FAKE_PODMAN_LOG"; return "${FAKE_BURP_CHAINED_RC:-0}"; }
+      sbx_burp_chained() { printf "%s\0" 3 burp-chained "$@" >> "$FAKE_PODMAN_LOG"; return "${FAKE_BURP_CHAINED_RC:-0}"; }
       shift; sbx_main "$@"
     ' _ "$HR" "$@" 2>&1 >"$T_TMP/main.out"
   )"
   MAIN_RC=$?
   MAIN_OUT="$(cat "$T_TMP/main.out")"
 }
-plog_has() { grep -qF -- "$1" "$PLOG"; }
-sandbox_run() { grep -E '^run --rm -i --name sbx-code-[0-9]+-[0-9]+ ' "$PLOG" | tail -1; }
+
+sandbox_run() { run_args "$1" 'sbx-code-[0-9]+-[0-9]+'; }
+proxy_run()   { run_args "$1" 'sbx-code-[0-9]+-[0-9]+-proxy'; }
+relay_run()   { run_args "$1" 'sbx-code-[0-9]+-[0-9]+-relay'; }

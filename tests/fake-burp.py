@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Falsk Burp (forward-proxy) til test-burp-chain-integration.sh.
+"""Fake Burp (forward proxy) for test-burp-chain-integration.sh.
 
-Med UPSTREAM=host:port sendes hver request uendret videre til en
-upstream-proxy — som Burp med «Upstream proxy servers» satt til harrbjorns
-Smokescreen; Burp slår da ikke opp målet selv. Uten UPSTREAM kobler den
-direkte til målet (Burp uten upstream), slik at testen kan vise at
-kanarisjekken oppdager det.
+With UPSTREAM=host:port every request is passed on unchanged to an
+upstream proxy — like Burp with "Upstream proxy servers" set to harrbjorn's
+Smokescreen; Burp then does not resolve the target itself. Without UPSTREAM
+it connects directly to the target (Burp without upstream), so the test can
+show that the canary check detects it.
 
-Logger første request-linje per tilkobling på stdout ("burp <linje>").
-Kjøres: fake-burp.py [PORT]   (default 8080; BIND=adresse, default 0.0.0.0 —
-på hosten 127.0.0.1, så den ikke er nåbar fra LAN-et)
+Logs the first request line per connection on stdout ("burp <line>").
+Run: fake-burp.py [PORT]   (default 8080; BIND=address, default 0.0.0.0 —
+on the host 127.0.0.1, so it is not reachable from the LAN)
 """
 import os
 import socket

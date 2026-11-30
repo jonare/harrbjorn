@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# tests/test-overlay-integration.sh — integrasjonstest for --work overlay:
-# ekte podman, produksjonens mount-streng og sbx_overlay_finish.
+# tests/test-overlay-integration.sh — integration test for --work overlay:
+# real podman, production's mount string and sbx_overlay_finish.
 #
-# En «økt» (container i valgt runtime) skriver i /work via overlayen; så
-# bygger sbx_overlay_finish patchen i hjelpecontaineren. Dekker:
-#  1. workdir på hosten (også .git) er urørt etter økten
-#  2. patchen inneholder endringene, ikke .git; sensitive filer flagges
-#  3. upperdir er ryddet (whiteouts eies av en subuid)
-#  4. git apply av patchen på hosten gir agentens resultat
+# A "session" (a container in the chosen runtime) writes to /work through
+# the overlay; then sbx_overlay_finish builds the patch in the helper
+# container. Covers:
+#  1. the workdir on the host (also .git) is untouched after the session
+#  2. the patch contains the changes, not .git; sensitive files are flagged
+#  3. the upperdir is cleaned up (whiteouts are owned by a subuid)
+#  4. git apply of the patch on the host gives the agent's result
 #
-# Bilde: SBX_IMAGE (bash + git), default harrbjorn/code:latest; finnes det
-# ikke, bygges et minimalt debian+git-testbilde. Runtime som i produksjon
-# (SBX_RUNTIME, default krun; SBX_RUNTIME=crun uten KVM).
-# Kjør: bash tests/test-overlay-integration.sh
+# Image: SBX_IMAGE (bash + git), default harrbjorn/code:latest; if it does
+# not exist, a minimal debian+git test image is built. Runtime as in
+# production (SBX_RUNTIME, default krun; SBX_RUNTIME=crun without KVM).
+# Run: bash tests/test-overlay-integration.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 PODMAN="${PODMAN:-podman}"
 die() { echo "ABORT $1" >&2; exit 1; }
-command -v "$PODMAN" >/dev/null || die "podman finnes ikke"
+command -v "$PODMAN" >/dev/null || die "podman not found"
 
 source "$T_REPO/lib/sandbox.sh"
 set +e
-RUNTIME_ARGS=()
 SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-sbx_check_runtime
+sbx_check_runtime "$SBX_RUNTIME" || exit 1
+RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
 echo ">> runtime: $SBX_RUNTIME"
 
 SBX_IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
@@ -35,12 +36,12 @@ if ! $PODMAN image inspect "$SBX_IMAGE" >/dev/null 2>&1; then
       'FROM docker.io/library/debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f' \
       'RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*' \
       > "$T_TMP/Dockerfile"
-    $PODMAN build -q -t "$SBX_IMAGE" "$T_TMP" >/dev/null || die "kunne ikke bygge $SBX_IMAGE"
+    $PODMAN build -q -t "$SBX_IMAGE" "$T_TMP" >/dev/null || die "could not build $SBX_IMAGE"
   fi
 fi
-echo ">> bilde: $SBX_IMAGE"
+echo ">> image: $SBX_IMAGE"
 
-# ---- workdir og overlay som i sbx_main ---------------------------------------
+# ---- workdir and overlay as in sbx_main --------------------------------------
 WD="$T_TMP/wd"; OVL="$T_TMP/state/overlay/s1"; PATCH="$T_TMP/state/overlay/s1.patch"
 mkdir -p "$WD/.git" "$WD/src" "$WD/gone" "$OVL/up" "$OVL/wk" "$OVL/out"
 echo ref  > "$WD/.git/HEAD"
@@ -55,27 +56,27 @@ $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network none \
   --entrypoint sh "$SBX_IMAGE" -c '
     echo new > src/mod.txt; echo hi > src/added.txt; rm -r gone
     echo "export X=1" > .envrc; echo planted > .git/HEAD' \
-  || die "økten feilet"
+  || die "the session failed"
 
-# 1. workdir urørt
-assert_eq "1: workdir urørt (også .git)" "$before" "$(cd "$WD" && find . -type f -exec sha256sum {} + | sort)"
+# 1. workdir untouched
+assert_eq "1: workdir untouched (also .git)" "$before" "$(cd "$WD" && find . -type f -exec sha256sum {} + | sort)"
 
-# 2. patch + rapport
-rep="$(sbx_overlay_finish "$OVL" "$WD" "$PATCH" 2>&1)"; rc=$?
+# 2. patch + report
+rep="$(sbx_overlay_finish "$SBX_RUNTIME" "$OVL" "$WD" "$PATCH" 2>&1)"; rc=$?
 echo "$rep"
 assert_eq    "2: finish ok"                0 "$rc"
 files="$(git apply --numstat "$PATCH" 2>/dev/null | cut -f3 | sort | tr '\n' ' ')"
-assert_eq    "2: endrede filer"            ".envrc gone/x.txt src/added.txt src/mod.txt " "$files"
-assert_match "2: .envrc flagget"           '! \.envrc' "$rep"
+assert_eq    "2: changed files"            ".envrc gone/x.txt src/added.txt src/mod.txt " "$files"
+assert_match "2: .envrc flagged"           '! \.envrc' "$rep"
 
-# 3. upperdir ryddet
-if [[ -e "$OVL" ]]; then bad "3: upperdir ryddet" "finnes"; else ok "3: upperdir ryddet"; fi
+# 3. upperdir cleaned up
+if [[ -e "$OVL" ]]; then bad "3: upperdir cleaned up" "exists"; else ok "3: upperdir cleaned up"; fi
 
-# 4. apply på hosten
+# 4. apply on the host
 assert_ok    "4: git apply"                git -C "$WD" apply "$PATCH"
-assert_eq    "4: endret fil"               new "$(cat "$WD/src/mod.txt")"
-assert_eq    "4: ny fil"                   hi  "$(cat "$WD/src/added.txt")"
-if [[ -e "$WD/gone" ]]; then bad "4: slettet katalog borte" "finnes"; else ok "4: slettet katalog borte"; fi
-assert_eq    "4: .git fortsatt urørt"      ref "$(cat "$WD/.git/HEAD")"
+assert_eq    "4: changed file"             new "$(cat "$WD/src/mod.txt")"
+assert_eq    "4: new file"                 hi  "$(cat "$WD/src/added.txt")"
+if [[ -e "$WD/gone" ]]; then bad "4: deleted directory gone" "exists"; else ok "4: deleted directory gone"; fi
+assert_eq    "4: .git still untouched"     ref "$(cat "$WD/.git/HEAD")"
 
 t_summary

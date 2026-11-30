@@ -1,0 +1,157 @@
+# lib/workdir.sh — the workdir: the guard, the mounts per --work mode and
+# what comes out afterwards (the overlay's patch, /out). Sourced by
+# lib/sandbox.sh.
+
+# ----------------------------------------------------------------- guard
+# sbx_check_workdir WORKDIR HOME_DIR REPO_DIR — refuse a workdir that would
+# give the sandbox (read or, with --work rw, write) access to something the
+# host runs or trusts: /, $HOME or a parent of it, the harrbjorn repo (lib/,
+# .env with the model key, .sandbox/ with other sessions' HOMEs and audit
+# logs) or anything above or inside it. Compared on physical paths.
+sbx_check_workdir() {
+  local wd home repo
+  wd="$(realpath -m -- "$1")"
+  home="$(realpath -m -- "$2")"
+  repo="$(realpath -m -- "$3")"
+  local why=""
+  if [[ "$wd" == / ]]; then
+    why="it is the filesystem root"
+  elif _sbx_under "$home" "$wd"; then
+    why="it is \$HOME or a parent of it ($home)"
+  elif _sbx_under "$repo" "$wd"; then
+    why="it contains the harrbjorn repo ($repo)"
+  elif _sbx_under "$wd" "$repo"; then
+    why="it is inside the harrbjorn repo ($repo)"
+  fi
+  if [[ -n "$why" ]]; then
+    echo "error: refusing workdir $1: $why. The workdir is the sandbox's view of the host (and writable with --work rw); pick a project directory instead." >&2
+    return 1
+  fi
+}
+
+# ------------------------------------------------------- mounts (--work)
+# sbx_mount_args WORK WORKDIR OVL OUT — the sandbox's mounts of WORKDIR for
+# --work WORK, NUL-separated. OVL is the session's overlay directory
+# (overlay), OUT its /out (ro, none); sbx_prepare_home creates them.
+#  overlay (default) — /work is an overlay over the workdir with a
+#    per-session upperdir: the host's workdir (and .git) is never written or
+#    relabeled during the session; the changes come out as a patch afterwards
+#    (sbx_overlay_finish).
+#  ro / none — the workdir read-only at /work, or not mounted at all (an
+#    empty read-only tmpfs instead: podman refuses `-w /work` with nothing
+#    mounted there); the agent's way out is a writable /out per session
+#    (shown afterwards by sbx_out_finish).
+#  rw — the workdir is rw, but its .git is mounted read-only on top: git
+#    config (core.fsmonitor, core.hooksPath, ...) and hooks written by the
+#    agent would run on the HOST at the next git command there — many shell
+#    prompts run `git status` on cd. Only an existing top-level .git
+#    directory is covered: a .git the agent creates (also in a
+#    subdirectory, or when the workdir is not a repo) and a .git file
+#    (worktree/submodule, which the agent can repoint) stay writable.
+#  rw+git — rw without the .git cover.
+sbx_mount_args() {
+  local work="$1" wd="$2" ovl="$3" out="$4" a=()
+  case "$work" in
+    overlay) a=(-v "$wd:/work:O,upperdir=$ovl/up,workdir=$ovl/wk") ;;
+    ro)      a=(-v "$wd:/work:ro,z" -v "$out:/out:z") ;;
+    none)    a=(--tmpfs /work:ro,size=1m,mode=0555 -v "$out:/out:z") ;;
+    rw|rw+git)
+      a=(-v "$wd:/work:z")
+      if [[ "$work" == rw && -d "$wd/.git" && ! -L "$wd/.git" ]]; then
+        a+=(-v "$wd/.git:/work/.git:ro")
+      fi
+      ;;
+  esac
+  printf '%s\0' "${a[@]}"
+}
+
+# ---------------------------------------------- overlay (--work overlay)
+# Paths whose content the host runs or loads without asking: direnv, make/
+# just, npm, python build/test hooks, gradle/maven/cargo build scripts,
+# version managers, pre-commit/husky, IDE and CI config, agent config. A
+# review aid, not a guarantee.
+SBX_OVERLAY_SENSITIVE_RE='(^|/)(\.envrc|\.env|[Mm]akefile|GNUmakefile|[Jj]ustfile|package\.json|\.npmrc|\.yarnrc(\.yml)?|setup\.py|conftest\.py|pyproject\.toml|\.pre-commit-config\.yaml|\.gitattributes|\.gitmodules|gradlew|mvnw|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml|build\.rs|\.?mise\.toml|\.tool-versions|CLAUDE\.md|AGENTS\.md|\.gitlab-ci\.yml)$|(^|/)(\.vscode|\.idea|\.claude|\.pi|\.github|\.husky|\.devcontainer|\.cargo|\.mvn|\.direnv)/'
+
+# sbx_overlay_report PATCH WORKDIR — host-side summary of an overlay
+# patch: diffstat, paths to review before applying (sensitive names,
+# executables, symlinks) and the apply command. Only parses the patch,
+# and from / (PATCH must be absolute): run from the workdir, git would load
+# its repo config, which the agent may control (see --work rw), and with a
+# TTY on stdout start its pager.
+sbx_overlay_report() {
+  local patch="$1" wd="$2" rec line p flagged=()
+  # Paths are agent-chosen: control characters (terminal escapes that could
+  # hide a flagged line) are shown as '?'.
+  while IFS= read -r -d '' rec; do
+    p="${rec#*$'\t'*$'\t'}"
+    [[ "$p" =~ $SBX_OVERLAY_SENSITIVE_RE ]] && flagged+=("${p//[[:cntrl:]]/?}")
+  done < <(git -C / apply --numstat -z "$patch")
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^\ (create\ mode|mode\ change\ [0-7]+\ =\>)\ (100755|120000)\ (.*)$ ]]; then
+      p="${BASH_REMATCH[3]//[[:cntrl:]]/?}"
+      if [[ "${BASH_REMATCH[2]}" == 100755 ]]; then flagged+=("$p (executable)")
+      else flagged+=("$p (symlink)"); fi
+    fi
+  done < <(git -C / apply --summary "$patch")
+  echo ">> overlay: the workdir was not touched; the agent's changes are a patch"
+  echo "   (files ignored by .gitignore and nested repositories are not included):"
+  git -C / apply --stat "$patch" | sed 's/^/   /'
+  if (( ${#flagged[@]} )); then
+    echo "   review before applying — the host runs or follows these:"
+    printf '     ! %s\n' "${flagged[@]}"
+  fi
+  printf '   patch:   %q\n' "$patch"
+  printf '   apply:   git -C %q apply %q\n' "$wd" "$patch"
+}
+
+# sbx_overlay_finish RUNTIME OVL WORKDIR PATCH — after an overlay session:
+# build the patch in a networkless helper (the sandbox's RUNTIME and image;
+# lib/overlay-diff.sh with the untouched workdir as /lower and
+# the overlay as /merged), save it as PATCH and remove the upperdir
+# (whiteouts are owned by a subuid, hence podman unshare). On failure the
+# upperdir is kept and its path printed.
+sbx_overlay_finish() {
+  local runtime="$1" ovl="$2" wd="$3" patch="$4"
+  OVL_PENDING=""
+  echo ">> overlay: building the patch" >&2
+  if ! $PODMAN run --rm --runtime "$runtime" --network none \
+        --userns=keep-id:uid=1000,gid=1000 --user 1000:1000 \
+        -v "$wd:/lower:O" \
+        -v "$wd:/merged:O,upperdir=$ovl/up,workdir=$ovl/wk" \
+        -v "$ovl/out:/out:z" \
+        --read-only --tmpfs /tmp \
+        --cap-drop ALL --security-opt no-new-privileges \
+        --entrypoint bash "$SBX_IMAGE" \
+        -c "$(<"$SCRIPT_DIR/lib/overlay-diff.sh")" _ /lower /merged /out/changes.patch \
+     || [[ ! -f "$ovl/out/changes.patch" ]]; then
+    echo "error: overlay: could not build the patch; the agent's changes are kept in $ovl/up (remove with: podman unshare rm -rf $ovl)" >&2
+    return 1
+  fi
+  mv "$ovl/out/changes.patch" "$patch"
+  $PODMAN unshare rm -rf "$ovl" || echo "warn: overlay: could not remove $ovl (podman unshare rm -rf $ovl)" >&2
+  if [[ ! -s "$patch" ]]; then
+    rm -f "$patch"
+    echo ">> overlay: no changes" >&2
+    return 0
+  fi
+  sbx_overlay_report "$patch" "$wd" >&2
+}
+
+# ------------------------------------------------ /out (--work ro, none)
+# sbx_out_finish DIR — after a --work ro/none session: remove DIR (the
+# session's /out) when the agent wrote nothing there, else say where it is
+# and list what is in it. Names are agent-chosen: control characters
+# (terminal escapes) are shown as '?'. find does not follow links.
+sbx_out_finish() {
+  local dir="$1" p n=0
+  if rmdir -- "$dir" 2>/dev/null; then
+    echo ">> out: nothing written to /out" >&2
+    return 0
+  fi
+  printf '>> out: the agent'"'"'s /out is kept at %q:\n' "$dir" >&2
+  while IFS= read -r -d '' p; do
+    if (( n++ < 20 )); then printf '     %s\n' "${p//[[:cntrl:]]/?}" >&2; fi
+  done < <(find "$dir" -mindepth 1 -printf '%P\0' 2>/dev/null | sort -z)
+  if (( n > 20 )); then echo "     … ($((n - 20)) more)" >&2; fi
+  return 0
+}

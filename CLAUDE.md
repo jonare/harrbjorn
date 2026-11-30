@@ -1,13 +1,13 @@
 # CLAUDE.md — harrbjorn
 
 Isolert rootless Podman-sandbox for autonome agenter (Claude Code, pi). Én CLI
-(`harrbjorn`), to usecases (`code` / `security`), delt isolasjonskjern i
-`lib/sandbox.sh`, tynne wrappers (`run-code.sh`, `run-pentest.sh`) og ett bilde
-per usecase.
+(`harrbjorn`, som setter kontrakten per usecase), to usecases (`code` /
+`security`), delt isolasjonskjern i `lib/` (inngang `lib/sandbox.sh`, én modul
+per tema) og ett bilde per usecase.
 
 ## Bilder må bygges på nytt ved endringer
 
-`build_image` i `lib/sandbox.sh` bygger **bare** hvis bildet mangler, med mindre
+`sbx_build_image` i `lib/runtime.sh` bygger **bare** hvis bildet mangler, med mindre
 `--rebuild` gis. Endringer i kilde som bakker inn i bildene — `code/sbx-init.sh`,
 `code/Dockerfile`, `pentest/Dockerfile`, `proxy/Dockerfile`, `relay/Dockerfile`,
 `relay/relay.sh` — **propagerer ikke**
@@ -42,11 +42,13 @@ test. Ved utvikling bruker du **red-green** (test først):
 2. **Green:** Skriv så lite kode som mulig for at testen passerer — minimalt, ikke for mye.
 3. (Ren: refaktor mens alt fortsatt er grønt.)
 
-Testene ligger i `tests/` og kjøres som bash (ingen testrunner-rammeverk):
+Testene ligger i `tests/`. Bash-testene kjøres som bash (ingen
+testrunner-rammeverk), Python-koden i `lib/*.py` testes med `unittest`:
 
 - Enhetstester er self-contained (bash + python3, ingen podman/nettverk) — kjør
-  f.eks. `bash tests/test-proxy-policy.sh`.
+  alle med `bash tests/run-unit.sh`, eller én, f.eks. `bash tests/test-net.sh`.
 - Integrasjonstester krever podman + KVM — `bash tests/test-proxy-integration.sh`.
+  `tests/test-cli-integration.sh` kjører CLI-en slik en bruker gjør.
 
 En endring er ikke ferdig før den korrespondende testen passerer; en ny bug som
 fikses skal fange bug-en først (red) og deretter låse den (green).
