@@ -1,37 +1,28 @@
 #!/usr/bin/env bash
-# harrbjorn — CLI-inngangen til harrbjorn-sandboxen.
-#
-# Usage:
-#   harrbjorn code <args>        kodeagent-sandbox (run-code.sh)
-#   harrbjorn security <args>    sikkerhetstest-sandbox (run-pentest.sh)
-#
-#   <args> går uendret til usecase-wrapperen (se `run-code.sh -h` /
-#   `run-pentest.sh -h`); workdir er cwd med mindre -w gis. Med ingen
-#   kommando åpnes en interaktiv bash i workdir.
-#
-# PATH (ingen installasjon): symlinke denne filen inn i en mappe som
-# allerede ligger i PATH, eller legg repo-rotten i PATH.
-#
-# Autocomplete (bash, i ~/.bashrc):
-#   eval "$(harrbjorn completion)"
-#
-# Eksempler:
-#   harrbjorn code                               # interaktiv bash i cwd (default)
-#   harrbjorn code claude                        # interaktiv claude i cwd
-#   harrbjorn code --net @dev --work rw claude   # pakkeregistre + GitHub, skrivbar workdir
-#   harrbjorn security --net 10.0.0.5:8080 claude -p "Test målet"
-#   harrbjorn code -p 127.0.0.1:4321 claude      # eksterne proxy (Burp); CA auto-installas
-
+# harrbjorn — the CLI: run an agent in an isolated sandbox (README.md).
+# Each usecase sets lib/sandbox.sh's contract; lib/main.sh runs the session.
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The repo, also when harrbjorn is a symlink in PATH.
+SCRIPT_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 
-usage() { sed -n '2,/^[^#]/{/^#/p}' "$0"; exit "${1:-0}"; }
+usage() {
+  cat <<'USAGE'
+usage: harrbjorn code [options] [--] [command [args...]]
+       harrbjorn security [options] [--] [command [args...]]
+       harrbjorn completion
 
-# Autocomplete (bash): fullfører subkommandoene (code, security) og
-# usecase-flaggene (-w --net --work -p --ca-cert --rebuild --resume --sessions). Eval-eres fra ~/.bashrc:
-#   eval "$(harrbjorn completion)"
+  code        a sandbox for coding agents (node, python3, git, claude, pi)
+  security    the same, plus pentest tools (nmap, sqlmap, hydra, ffuf, whatweb)
+  completion  bash completion; in ~/.bashrc: eval "$(harrbjorn completion)"
+
+Options: harrbjorn code -h. Details: README.md.
+USAGE
+}
+
+# completion — bash completion for the subcommands and the usecases'
+# options (sbx_parse_args).
 completion() {
-  cat <<'EOF'
+  cat <<'COMPLETION'
 _harrbjorn() {
   local cur cmd
   COMPREPLY=()
@@ -40,19 +31,37 @@ _harrbjorn() {
   if (( COMP_CWORD == 1 )); then
     COMPREPLY=($(compgen -W "code security help completion" -- "$cur"))
   elif [[ "$cmd" == code || "$cmd" == security ]] && [[ "$cur" == -* ]]; then
-    COMPREPLY=($(compgen -W "-w --net --work -p --ca-cert --rebuild --resume --resume= --sessions --help -- -" -- "$cur"))
+    COMPREPLY=($(compgen -W "-w --net --work -p --ca-cert --rebuild --resume --resume= --sessions -h --help -- -" -- "$cur"))
   fi
   return 0
 }
 complete -F _harrbjorn harrbjorn
-EOF
+COMPLETION
 }
 
-[[ $# -gt 0 ]] || usage 0
+[[ $# -gt 0 ]] || { usage; exit 0; }
 case "$1" in
-  code)     shift; exec "$SCRIPT_DIR/run-code.sh" "$@" ;;
-  security) shift; exec "$SCRIPT_DIR/run-pentest.sh" "$@" ;;
-  completion) completion ;;
-  help|-h|--help) usage 0 ;;
-  *) echo "error: unknown subcommand: $1" >&2; usage 1 ;;
+  code)
+    SBX_USECASE=code SBX_IMAGE=harrbjorn/code:latest SBX_CONTEXT=code SBX_COMMAND=code
+    SBX_EXAMPLES='  harrbjorn code claude                         # interactive Claude Code
+  harrbjorn code pi -p "Fix the failing tests"  # one-shot run
+  harrbjorn code --net @dev --work rw claude    # package registries + GitHub, writable workdir
+  harrbjorn code --net host:8080 claude         # + a test instance on the host
+  harrbjorn code --resume claude -c             # continue the last session'
+    ;;
+  security)
+    SBX_USECASE=pentest SBX_IMAGE=harrbjorn/pentest:latest SBX_CONTEXT=pentest SBX_COMMAND=security
+    # nmap and parallel scanners fork many threads; the environment and .env win.
+    SBX_PIDS="${SBX_PIDS:-2048}"
+    SBX_EXAMPLES='  harrbjorn security --net 192.168.50.10:8080 pi -p "Test the target"
+  harrbjorn security --net @../scope claude     # the targets from a scope file
+  harrbjorn security --net 192.168.50.10:8080 curl -sI http://192.168.50.10:8080/
+  harrbjorn security -p 127.0.0.1:8080 claude   # through Burp'
+    ;;
+  completion) completion; exit 0 ;;
+  help|-h|--help) usage; exit 0 ;;
+  *) echo "error: unknown subcommand: $1" >&2; usage >&2; exit 1 ;;
 esac
+shift
+source "$SCRIPT_DIR/lib/sandbox.sh"
+sbx_main "$@"

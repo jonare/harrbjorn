@@ -115,7 +115,7 @@ Entries can be repeated or comma-separated:
 | `@path/to/file` | a set read from a file (the entry contains `/`) |
 | `@all` | everything, including LAN, VPN and the host; can only be combined with `host:PORT` |
 
-The port in `name:port` and on public IPs is not enforced; the wrapper
+The port in `name:port` and on public IPs is not enforced; harrbjorn
 warns about it.
 
 The sets in `net/` are `@anthropic`, `@github`, `@npm`, `@pypi`, `@maven`,
@@ -180,7 +180,7 @@ harrbjorn code --resume=<ID> pi -r
 A resumed HOME carries everything the agent left there, including
 anything a target may have planted. `--net` and `--work` are not
 inherited. If a resumed session gets more access than it has had before,
-the wrapper warns before starting.
+harrbjorn warns before starting.
 
 ## Host services
 

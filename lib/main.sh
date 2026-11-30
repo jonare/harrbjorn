@@ -42,6 +42,43 @@ sbx_main() {
   sbx_finish "$rc"
 }
 
+# sbx_usage CODE — with CODE 0 the help text on stdout, else a pointer to
+# it on stderr; then exit CODE. SBX_COMMAND and SBX_EXAMPLES come from the
+# CLI. The details are in README.md.
+sbx_usage() {
+  if (( ${1:-0} )); then
+    echo "Try 'harrbjorn $SBX_COMMAND -h'." >&2
+    exit "$1"
+  fi
+  cat <<EOF
+usage: harrbjorn $SBX_COMMAND [options] [--] [command [args...]]
+
+Runs command (default: bash) in an isolated sandbox, with the workdir as
+/work. The session reaches the model and nothing else, unless --net opens
+it. Details: README.md.
+
+options:
+  -w DIR          the workdir (default: the current directory)
+  --net LIST      what the session may reach; comma-separated, repeatable:
+                  host, *.domain, IP, IP:port; host:PORT (a service on the
+                  host); @name (a set, e.g. @dev) or @path (a set file
+                  outside the workdir); @all (everything, logged)
+  --work MODE     what the sandbox gets of the workdir: overlay (default;
+                  the changes come out as a patch), ro, none (both write
+                  to /out), rw, rw+git (.git writable too)
+  -p HOST:PORT    send the traffic through an external proxy (Burp)
+  --ca-cert FILE  trust an extra CA (repeatable; also SBX_CA_CERTS)
+  --resume[=ID]   reuse the HOME of the last (or a given) session
+  --sessions      list the workdir's sessions
+  --rebuild       rebuild the images
+  -h, --help      this help
+
+examples:
+$SBX_EXAMPLES
+EOF
+  exit 0
+}
+
 # sbx_parse_args ARGS... — the command line. Sets WORKDIR_ABS, WORK,
 # NET_ARGS, CA_FILES, REBUILD, RESUME, RESUME_ID, LIST_SESSIONS, CMD and,
 # with -p, EXT_PROXY, EXT_HOST and EXT_PORT (as given), EXT_FROM_HOST (as the

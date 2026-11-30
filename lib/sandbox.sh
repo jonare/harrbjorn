@@ -2,13 +2,13 @@
 # lib/sandbox.sh — harrbjorn's shared core: `source lib/sandbox.sh;
 # sbx_main "$@"` runs one session (lib/main.sh).
 #
-# The CLI (run-code.sh, run-pentest.sh) sets the usecase's contract before
-# sourcing:
+# The CLI (harrbjorn) sets the usecase's contract before sourcing:
 #   SBX_USECASE   code|pentest (log lines, container and session names)
 #   SBX_IMAGE     the image that is built when missing, and run
 #   SBX_CONTEXT   its build context (a directory with a Dockerfile)
-# and defines sbx_usage CODE, which prints the help text and exits with
-# CODE. Network and workdir are capabilities from the command line (--net,
+#   SBX_COMMAND   its subcommand (code|security), for the help text
+#   SBX_EXAMPLES  its examples, for the help text (sbx_usage)
+# Network and workdir are capabilities from the command line (--net,
 # --work), not from the usecase.
 #
 # A session: rootless Podman, --userns=keep-id, a per-session network
@@ -20,13 +20,12 @@
 
 set -euo pipefail
 
-# A function reads only its arguments, the contract (SBX_USECASE, SBX_IMAGE,
-# SBX_CONTEXT), the constants below, the environment (HOME, PATH) and the
-# session resources the EXIT trap releases. Everything else is passed in.
-# A function returns one value or list on stdout; one that fills several
-# arrays gets their names as arguments (local -n), so the call shows what
-# it fills. sbx_main's phases are the exception: they share its locals
-# (lib/main.sh).
+# A function reads only its arguments, the contract (above), the constants,
+# the environment (HOME, PATH) and the session resources the EXIT trap
+# releases. Everything else is passed in. A function returns one value or
+# list on stdout; one that fills several arrays gets their names as
+# arguments (local -n), so the call shows what it fills. sbx_main's phases
+# are the exception: they share its locals (lib/main.sh).
 
 # Constants (and the SBX_*_RE patterns and SBX_MODEL_VARS, each next to the
 # code that uses it).
@@ -41,6 +40,8 @@ PROXY_PORT=3128
 SBX_USECASE="${SBX_USECASE:-code}"
 SBX_IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
 SBX_CONTEXT="${SBX_CONTEXT:-code}"
+SBX_COMMAND="${SBX_COMMAND:-code}"
+SBX_EXAMPLES="${SBX_EXAMPLES:-}"
 
 # Session resources: globals, because the EXIT trap (sbx_cleanup) runs after
 # sbx_main has returned. Who sets each, and what the trap does with it:

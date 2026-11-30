@@ -1,9 +1,9 @@
 # CLAUDE.md — harrbjorn
 
 Isolert rootless Podman-sandbox for autonome agenter (Claude Code, pi). Én CLI
-(`harrbjorn`), to usecases (`code` / `security`), delt isolasjonskjern i
-`lib/sandbox.sh`, tynne wrappers (`run-code.sh`, `run-pentest.sh`) og ett bilde
-per usecase.
+(`harrbjorn`, som setter kontrakten per usecase), to usecases (`code` /
+`security`), delt isolasjonskjern i `lib/` (inngang `lib/sandbox.sh`, én modul
+per tema) og ett bilde per usecase.
 
 ## Bilder må bygges på nytt ved endringer
 
