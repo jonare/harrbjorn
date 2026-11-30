@@ -25,7 +25,8 @@
 # Requires: podman, python3, harrbjorn/sbx-proxy:latest (built from proxy/
 # when missing — needs network access to github.com), fedora:latest (client
 # image; set with SBX_CLIENT_IMAGE). The runtime is chosen as in
-# production: SBX_RUNTIME, default krun.
+# production: SBX_RUNTIME, default krun, for every container — the clients
+# and the readiness probe too, so their raw /dev/tcp runs in the guest.
 # Run: bash tests/test-proxy-integration.sh
 
 set -uo pipefail
@@ -155,7 +156,7 @@ start_stack() {
   # Readiness: a TCP probe from a helper container on the internal net — the
   # same pattern as production's probe. The host has no route to the
   # internal net, so the probe must run from a container there.
-  $PODMAN run --rm --network "$net" --read-only --tmpfs /tmp \
+  $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network "$net" --read-only --tmpfs /tmp \
     --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint bash "$CLIENT" \
     -c "for _ in \$(seq 1 120); do
@@ -179,7 +180,7 @@ read -r ENF_NET ENF_PROXY ENF_IP <<< "$(start_stack enforce)"
 # network; runs tests/probe.sh (raw /dev/tcp, no curl in the container).
 client() {
   local net="$1"; shift
-  timeout 60 $PODMAN run --rm --network "$net" \
+  timeout 60 $PODMAN run --rm "${RUNTIME_ARGS[@]}" --network "$net" \
     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
     -v "$T_REPO/tests:/tests:ro,z" \
     "$CLIENT" /tests/probe.sh "$@" 2>&1

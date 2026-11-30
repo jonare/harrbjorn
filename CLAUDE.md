@@ -59,7 +59,9 @@ framework); the Python code in `lib/*.py` is tested with `unittest`:
   them all with `bash tests/run-unit.sh`, or one, e.g.
   `bash tests/test-net.sh`.
 - Integration tests need podman + KVM — `bash tests/test-proxy-integration.sh`.
-  `tests/test-cli-integration.sh` runs the CLI the way a user does.
+  `tests/test-cli-integration.sh` runs the CLI the way a user does. Every
+  container they start runs under `SBX_RUNTIME` (default krun), as in
+  production; `tests/test-itest-runtime.sh` checks it.
 
 A change is not done until its test passes; a bug being fixed is caught by a
 test first (red) and then locked in (green).
