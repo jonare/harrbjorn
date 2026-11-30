@@ -61,6 +61,20 @@ assert_no_call "workdir: nothing created before the guard" network create
 run_main -w "$HR" true
 assert_ne      "workdir: -w <harrbjorn repo> refused" 0 "$MAIN_RC"
 
+# --------------------------------------------- nothing before sbx_preflight
+# Every phase up to sbx_preflight only checks and resolves: podman's first
+# call is preflight's `podman info`, and when that fails nothing exists.
+run_main true
+assert_call    "preflight: podman info is podman's first call" info
+assert_eq      "preflight: ... and the very first"     1 "$CALL_AT"
+find "$HR/.sandbox" > "$T_TMP/before" 2>/dev/null
+FAKE_PODMAN_INFO_RC=1 run_main --net example.com,host:9443 --work ro true
+assert_ne      "preflight: podman info fails: refused" 0 "$MAIN_RC"
+assert_match   "preflight: message"                    'podman info failed' "$MAIN_ERR"
+assert_eq      "preflight: no podman call but info"    "info " "$(podman_calls)"
+find "$HR/.sandbox" > "$T_TMP/after" 2>/dev/null
+assert_eq      "preflight: nothing created on the host" "$(cat "$T_TMP/before")" "$(cat "$T_TMP/after")"
+
 # ---------------------------------------------------- flat agent HOME mounted
 run_main true
 sandbox_run SR
@@ -71,54 +85,77 @@ assert_opt "agent HOME: flat, one per session below the workdir key" \
 # The workdir is a capability: overlay is the default (workdir untouched,
 # changes as a patch), ro and none get a writable /out per session instead,
 # rw is writable with .git read-only, and rw+git drops the .git cover
-# (with a warning).
+# (with a warning). The mounts per mode come from sbx_mount_args.
+# mounts WORK — fill M with sbx_mount_args for --work WORK on $HH/proj, with
+# /ovl as the overlay directory and /o as /out.
+mounts() {
+  M=()
+  _sbx_read0_t < <(bash -c 'source "$1/lib/sandbox.sh"; sbx_mount_args "$2" "$3" /ovl /o' _ "$HR" "$1" "$HH/proj")
+}
+_sbx_read0_t() { local x; while IFS= read -r -d '' x; do M+=("$x"); done; }
+mounts overlay
+assert_opt    "work overlay: /work is an overlay"  M -v "$HH/proj:/work:O,upperdir=/ovl/up,workdir=/ovl/wk"
+assert_no_opt "work overlay: no rw bind"           M -v '.*:/work:z'
+assert_no_opt "work overlay: no /out"              M -v '.*:/out:.*'
+mounts rw
+assert_opt    "work rw: workdir rw"                M -v "$HH/proj:/work:z"
+assert_no_opt "work rw: no .git mount without .git" M -v '.*:/work/\.git(:.*)?'
+assert_no_opt "work rw: no /out"                   M -v '.*:/out:.*'
+mkdir -p "$HH/proj/.git"
+mounts rw
+assert_opt    "work rw: .git mounted read-only"    M -v "$HH/proj/\.git:/work/\.git:ro"
+mounts rw+git
+assert_opt    "work rw+git: workdir rw"            M -v "$HH/proj:/work:z"
+assert_no_opt "work rw+git: no ro mount"           M -v '.*:/work/\.git:ro'
+mounts ro
+assert_no_opt "work ro: no .git mount of its own"  M -v '.*:/work/\.git(:.*)?'
+rmdir "$HH/proj/.git"; ln -s /tmp "$HH/proj/.git"
+mounts rw
+assert_no_opt "work rw: a .git symlink is not mounted" M -v '.*:/work/\.git(:.*)?'
+rm "$HH/proj/.git"
+mounts ro
+assert_opt    "work ro: workdir read-only"         M -v "$HH/proj:/work:ro,z"
+assert_opt    "work ro: writable /out"             M -v '/o:/out:z'
+mounts none
+assert_no_opt "work none: workdir not mounted"     M -v '.*:/work(:.*)?'
+# podman refuses -w /work when nothing is mounted there (stat against the
+# rootfs), so /work is an empty, read-only tmpfs.
+assert_opt    "work none: empty read-only /work"   M --tmpfs '/work:ro,size=1m,mode=0555'
+assert_opt    "work none: writable /out"           M -v '/o:/out:z'
+
+# Wired into sbx_main: the mounts reach the sandbox, the session's overlay
+# and /out directories exist, and /out is shown or removed afterwards.
 OUTD="$HR/\.sandbox/out/code-[0-9]+-[0-9]+"
 run_main true
 sandbox_run SR
-assert_opt    "work: overlay is the default"       SR -v "$HH/proj:/work:O,upperdir=.*"
-assert_no_opt "work: default has no rw bind"       SR -v '.*:/work:z'
-assert_no_opt "work: default has no /out"          SR -v '.*:/out:.*'
-
-run_main --work rw true
-sandbox_run SR
-assert_eq     "work rw: exit 0"                    0 "$MAIN_RC"
-assert_opt    "work rw: workdir rw"                SR -v "$HH/proj:/work:z"
-assert_no_opt "work rw: no .git mount without .git" SR -v '.*:/work/\.git(:.*)?'
-assert_no_opt "work rw: no /out"                   SR -v '.*:/out:.*'
+assert_opt    "work: overlay is the default"       SR -v "$HH/proj:/work:O,upperdir=$HR/\.sandbox/overlay/code-[0-9]+-[0-9]+/up,workdir=.*"
+assert_opt    "work: working directory /work"      SR -w /work
 
 mkdir -p "$HH/proj/.git"
 run_main --work rw true
 sandbox_run SR
-assert_opt    "work rw: .git mounted read-only"    SR -v "$HH/proj/\.git:/work/\.git:ro"
+assert_eq     "work rw: exit 0"                    0 "$MAIN_RC"
+assert_opt    "work rw: .git read-only in the sandbox" SR -v "$HH/proj/\.git:/work/\.git:ro"
+assert_no_match "work rw: no warning"              'warn: --work' "$MAIN_ERR"
 run_main --work rw+git true
-sandbox_run SR
 assert_eq     "work rw+git: exit 0"                0 "$MAIN_RC"
-assert_opt    "work rw+git: workdir rw"            SR -v "$HH/proj:/work:z"
-assert_no_opt "work rw+git: no ro mount"           SR -v '.*:/work/\.git:ro'
 assert_match  "work rw+git: warns"                 'warn: --work rw\+git' "$MAIN_ERR"
-run_main --work ro true
-sandbox_run SR
-assert_no_opt "work ro: no .git mount of its own"  SR -v '.*:/work/\.git(:.*)?'
 rmdir "$HH/proj/.git"
+run_main --work rw+git true
+assert_no_match "work rw+git: no warning without .git" 'warn: --work' "$MAIN_ERR"
 
 rm -rf "$HR/.sandbox/out"
 run_main --work ro true
 sandbox_run SR
 assert_eq     "work ro: exit 0"                    0 "$MAIN_RC"
-assert_opt    "work ro: workdir read-only"         SR -v "$HH/proj:/work:ro,z"
-assert_opt    "work ro: writable /out per session" SR -v "$OUTD:/out:z"
+assert_opt    "work ro: the session's /out"        SR -v "$OUTD:/out:z"
 assert_match  "work ro: an empty /out is reported" 'out: nothing written to /out' "$MAIN_ERR"
 if compgen -G "$HR/.sandbox/out/code-*" >/dev/null; then bad "work ro: an empty /out is removed" "exists"; else ok "work ro: an empty /out is removed"; fi
 
 FAKE_PODMAN_OUT_FILE=result.txt run_main --work none true
 sandbox_run SR
 assert_eq     "work none: exit 0"                  0 "$MAIN_RC"
-assert_no_opt "work none: workdir not mounted"     SR -v '.*:/work(:.*)?'
-# podman refuses -w /work when nothing is mounted there (stat against the
-# rootfs), so /work is an empty, read-only tmpfs.
-assert_opt    "work none: empty read-only /work"   SR --tmpfs '/work:ro,size=1m,mode=0555'
-assert_opt    "work none: working directory /work" SR -w /work
-assert_opt    "work none: writable /out per session" SR -v "$OUTD:/out:z"
+assert_opt    "work none: the session's /out"      SR -v "$OUTD:/out:z"
 assert_match  "work none: /out shown afterwards"   "out: .*$OUTD" "$MAIN_ERR"
 assert_match  "work none: its content listed"      'result\.txt' "$MAIN_ERR"
 if compgen -G "$HR/.sandbox/out/code-*/result.txt" >/dev/null; then ok "work none: /out kept"; else bad "work none: /out kept" "gone"; fi
@@ -151,6 +188,32 @@ done
 # sandbox reaches it only through Burp. Trusted host ports go through the
 # relay, never through Smokescreen. Before the sandbox starts, a canary
 # checks that Burp really sends on to Smokescreen; otherwise fail-closed.
+# The sandbox's proxy settings (sbx_proxy_env): by default the per-session
+# Smokescreen, and the host only through it; with -p the relay, the host
+# straight to the relay.
+penv() { # URL [RELAY_IP] — fill PE with sbx_proxy_env
+  PE=()
+  local x
+  while IFS= read -r -d '' x; do PE+=("$x"); done \
+    < <(bash -c 'source "$1/lib/sandbox.sh"; shift; sbx_proxy_env "$@"' _ "$HR" "$@")
+}
+penv http://sbx-x-proxy:3128
+for v in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy; do
+  assert_opt  "proxy env: $v -> Smokescreen"        PE -e "$v=http://sbx-x-proxy:3128"
+done
+assert_opt    "proxy env: NO_PROXY is loopback only" PE -e 'NO_PROXY=localhost,127\.0\.0\.1,::1'
+assert_opt    "proxy env: no_proxy is loopback only" PE -e 'no_proxy=localhost,127\.0\.0\.1,::1'
+assert_no_arg "proxy env: no --add-host"            PE --add-host
+assert_no_opt "proxy env: no SBX_EXTERNAL_PROXY"    PE -e 'SBX_EXTERNAL_PROXY.*'
+penv http://sbx-x-relay:4321 10.89.0.9
+assert_opt    "proxy env -p: HTTPS_PROXY -> relay"  PE -e 'HTTPS_PROXY=http://sbx-x-relay:4321'
+assert_opt    "proxy env -p: SBX_EXTERNAL_PROXY"    PE -e 'SBX_EXTERNAL_PROXY=http://sbx-x-relay:4321'
+assert_opt    "proxy env -p: NO_PROXY has the host" PE -e 'NO_PROXY=localhost,127\.0\.0\.1,::1,host\.containers\.internal'
+assert_opt    "proxy env -p: the host is the relay" PE --add-host 'host\.containers\.internal:10\.89\.0\.9'
+run_main true
+sandbox_run SR
+assert_opt    "proxy env: wired to the session's proxy" SR -e 'HTTP_PROXY=http://sbx-code-[0-9]+-[0-9]+-proxy:3128'
+
 export SBX_MODEL_BASE_URL=http://localhost:8000
 
 run_main -p 127.0.0.1:4321 --net host:9443 true

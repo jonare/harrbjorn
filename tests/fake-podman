@@ -24,6 +24,7 @@
 #    $FAKE_PODMAN_LOG.secret-ID (the build CA is removed after the build)
 #  - FAKE_PODMAN_PS / FAKE_PODMAN_NETS: names printed by `ps` / `network ls`
 #  - FAKE_PODMAN_RUNNING: answer to `inspect -f {{.State.Running}}` (false)
+#  - FAKE_PODMAN_INFO_RC: exit status of `info` (0)
 #  - `logs NAME` prints "log-of NAME"
 printf '%s\0' "$#" "$@" >> "${FAKE_PODMAN_LOG:?}"
 
@@ -70,6 +71,7 @@ if [[ "$1" == build ]]; then
   done
 fi
 case "$1" in
+  info)    exit "${FAKE_PODMAN_INFO_RC:-0}" ;;
   inspect) if has '{{.State.Running}}' "$@"; then echo "${FAKE_PODMAN_RUNNING:-false}"; else echo 10.89.0.2; fi ;;
   run)     (( detached )) && echo fakecontainerid ;;
   ps)      for n in ${FAKE_PODMAN_PS:-}; do echo "$n"; done ;;

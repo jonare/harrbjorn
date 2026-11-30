@@ -458,6 +458,9 @@ SBX_NET_NAME_RE='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
 
 _sbx_has() { local x="$1" y; shift; for y in "$@"; do [[ "$y" == "$x" ]] && return 0; done; return 1; }
 
+# _sbx_read0 ARR — read NUL-separated items from stdin into the array ARR.
+_sbx_read0() { local -n _r0="$1"; local _x; _r0=(); while IFS= read -r -d '' _x; do _r0+=("$_x"); done; }
+
 # sbx_resolve_net WORKDIR ENTRIES PORTS OPEN SETS ITEM... — resolve the
 # --net ITEMs into the caller's variables named ENTRIES (array: allowlist
 # entries), PORTS (array: host ports), OPEN (1 with @all, else 0) and SETS
@@ -579,6 +582,22 @@ _sbx_resolve() { getent ahosts "$1" 2>/dev/null | awk '!seen[$1]++ { print $1 }'
 # port-scoped exceptions.
 sbx_private_addrs() {
   _sbx_resolve "$1" | python3 -I "$SCRIPT_DIR/lib/policy.py" private
+}
+
+# sbx_model_entries URL — the allowlist entries for a remote model base URL,
+# one per line: its host (sbx_url_host) and, when that is a name on private
+# addresses (an internal model server over https), those addresses on the
+# model port only (sbx_private_addrs).
+sbx_model_entries() {
+  local host port a
+  host="$(sbx_url_host "$1")"
+  [[ -n "$host" ]] || return 0
+  echo "$host"
+  [[ "$host" =~ ^[0-9.]+$ || "$host" == *:* ]] && return 0
+  port="$(sbx_url_port "$1")"
+  while IFS= read -r a; do
+    if [[ "$a" == *:* ]]; then echo "[$a]:$port"; else echo "$a:$port"; fi
+  done < <(sbx_private_addrs "$host")
 }
 
 # ------------------------------------------------------------ proxy policy
@@ -752,6 +771,42 @@ sbx_overlay_finish() {
   sbx_overlay_report "$patch" "$wd" >&2
 }
 
+# ------------------------------------------------- mounts (--work)
+# sbx_mount_args WORK WORKDIR OVL OUT — the sandbox's mounts of WORKDIR for
+# --work WORK, NUL-separated. OVL is the session's overlay directory
+# (overlay), OUT its /out (ro, none); sbx_prepare_home creates them.
+#  overlay (default) — /work is an overlay over the workdir with a
+#    per-session upperdir: the host's workdir (and .git) is never written or
+#    relabeled during the session; the changes come out as a patch afterwards
+#    (sbx_overlay_finish).
+#  ro / none — the workdir read-only at /work, or not mounted at all (an
+#    empty read-only tmpfs instead: podman refuses `-w /work` with nothing
+#    mounted there); the agent's way out is a writable /out per session
+#    (shown afterwards by sbx_out_finish).
+#  rw — the workdir is rw, but its .git is mounted read-only on top: git
+#    config (core.fsmonitor, core.hooksPath, ...) and hooks written by the
+#    agent would run on the HOST at the next git command there — many shell
+#    prompts run `git status` on cd. Only an existing top-level .git
+#    directory is covered: a .git the agent creates (also in a
+#    subdirectory, or when the workdir is not a repo) and a .git file
+#    (worktree/submodule, which the agent can repoint) stay writable.
+#  rw+git — rw without the .git cover.
+sbx_mount_args() {
+  local work="$1" wd="$2" ovl="$3" out="$4" a=()
+  case "$work" in
+    overlay) a=(-v "$wd:/work:O,upperdir=$ovl/up,workdir=$ovl/wk") ;;
+    ro)      a=(-v "$wd:/work:ro,z" -v "$out:/out:z") ;;
+    none)    a=(--tmpfs /work:ro,size=1m,mode=0555 -v "$out:/out:z") ;;
+    rw|rw+git)
+      a=(-v "$wd:/work:z")
+      if [[ "$work" == rw && -d "$wd/.git" && ! -L "$wd/.git" ]]; then
+        a+=(-v "$wd/.git:/work/.git:ro")
+      fi
+      ;;
+  esac
+  printf '%s\0' "${a[@]}"
+}
+
 # ------------------------------------------------- /out (--work ro / none)
 # sbx_out_finish DIR — after a --work ro/none session: remove DIR (the
 # session's /out) when the agent wrote nothing there, else say where it is
@@ -812,6 +867,30 @@ sbx_start_relay() {
   fi
 }
 
+# sbx_relay_specs PORT TARGET TRUSTED — the relay's LISTEN:HOST:PORT specs
+# for -p, one per line: the external proxy (TARGET:PORT, as the relay
+# reaches it) and every trusted host port in TRUSTED (model server,
+# host:PORT). In the sandbox host.containers.internal resolves to the relay,
+# so each host port is relayed on the same port number. A host port equal to
+# the external proxy's port only works when it IS the proxy; on another host
+# it fails.
+sbx_relay_specs() {
+  local port="$1" target="$2" trusted=() t tp
+  echo "$port:$target:$port"
+  IFS=',' read -r -a trusted <<< "$3"
+  for t in ${trusted[@]+"${trusted[@]}"}; do
+    tp="${t##*:}"
+    if [[ "$tp" == "$port" ]]; then
+      if [[ "$target" != host.containers.internal ]]; then
+        echo "error: -p: host port $tp (model server or host:PORT) collides with the external proxy's port $port on another host." >&2
+        return 1
+      fi
+      continue
+    fi
+    echo "$tp:host.containers.internal:$tp"
+  done
+}
+
 # sbx_container_ip NAME NET — the address of container NAME on network NET.
 sbx_container_ip() {
   $PODMAN inspect -f "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}" "$1"
@@ -838,6 +917,28 @@ sbx_proxy_config() {
   POLICY_DIR="$STATE_DIR/proxy-$s"
   mkdir -p "$POLICY_DIR"
   sbx_write_proxy_policy "$POLICY_DIR" "$allowlist" "$open" "$trusted" "$PROXY_PORT"
+}
+
+# sbx_proxy_env URL [RELAY_IP] — the sandbox's proxy settings,
+# NUL-separated: where its traffic goes. By default URL is the per-session
+# Smokescreen; on the --internal net the host is reachable only through it
+# (its trusted host ports), so host.containers.internal must NOT be in
+# NO_PROXY. With RELAY_IP (-p) URL is the relay to the external proxy:
+# SBX_EXTERNAL_PROXY lets sbx-init.sh detect Burp and install its CA from
+# <proxy>/cert (fetched past the proxy env — the listener itself serves it),
+# and host.containers.internal resolves to the relay (--add-host) and is in
+# NO_PROXY: an external proxy on the host cannot resolve that name, so host
+# traffic (model server, host ports) goes to the relay directly.
+sbx_proxy_env() {
+  local url="$1" relay_ip="${2:-}" no_proxy='localhost,127.0.0.1,::1' a=()
+  [[ -n "$relay_ip" ]] && no_proxy+=',host.containers.internal'
+  a=(-e HTTP_PROXY="$url" -e http_proxy="$url"
+     -e HTTPS_PROXY="$url" -e https_proxy="$url"
+     -e NO_PROXY="$no_proxy" -e no_proxy="$no_proxy")
+  if [[ -n "$relay_ip" ]]; then
+    a+=(-e SBX_EXTERNAL_PROXY="$url" --add-host "host.containers.internal:$relay_ip")
+  fi
+  printf '%s\0' "${a[@]}"
 }
 
 # sbx_start_proxy S RUNTIME NOFILE OPEN [UPSTREAM_PORT] — start PROXY_NAME for
@@ -963,15 +1064,59 @@ sbx_check_runtime() {
   esac
 }
 
+# ================================================================== session
+# sbx_main ARGS... — one session, from the command line to the patch report.
+# The phases share sbx_main's locals; each phase's comment says which it
+# reads and which it sets. Nothing before the EXIT trap creates a resource
+# (only --resume takes the session's lock, released when the process exits):
+# up to and including sbx_preflight, the phases only check and resolve.
 sbx_main() {
-  local WORKDIR="" EXT_PROXY="" NET_ARGS=() NET_ENTRIES=() NET_SETS=() HOST_PORTS=()
-  local REBUILD=0 WORK=overlay OVL_DIR="" OUT_DIR="" CA_FILES=() CA_PEM="" RESUME=0 RESUME_ID="" LIST_SESSIONS=0 T CONFIG_ENV=() MODEL_ENV=() PROXY_ENV=() MOUNTS=()
-  local S SBX_NAME PROXY_TRUSTED="" RUNTIME_ARGS=()
+  # sbx_parse_args
+  local WORKDIR_ABS="" WORK=overlay NET_ARGS=() CA_FILES=() REBUILD=0 CMD=()
+  local RESUME=0 RESUME_ID="" LIST_SESSIONS=0
+  local EXT_PROXY="" EXT_HOST="" EXT_PORT="" EXT_TARGET="" EXT_FROM_HOST=""
+  # sbx_load_config
+  local MEMORY="" CPUS="" PIDS="" NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM=""
+  # sbx_resolve_session, sbx_resolve_model, sbx_resolve_egress
+  local SESSION_BASE="" SESSION_ID="" MODEL_ENV=() MODEL_URL="" MODEL_PORT=""
+  local NET_ENTRIES=() HOST_PORTS=() NET_SETS=() OPEN_EGRESS=0 PROXY_TRUSTED="" CAPS="" RELAY_SPECS=() MODE_TAG=""
+  # from sbx_preflight on
+  local S="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" SANDBOX_ARGS=() rc=0
 
+  sbx_parse_args "$@"
+  sbx_load_config
+  sbx_resolve_session        # --sessions lists them and exits here
+  sbx_resolve_model
+  sbx_resolve_egress
+  sbx_preflight
+
+  # The session id, namespaced per usecase + second + PID: concurrent
+  # sessions cannot collide, and sbx_reap_orphans only touches what it made.
+  S="${SBX_USECASE}-$(date +%s)-$$"
+  NET_NAME="sbx-$S-int"
+  SESSION_LOG="$STATE_DIR/logs/$S.jsonl"
+  trap sbx_cleanup EXIT
+  sbx_reap_orphans
+
+  sbx_build_images
+  sbx_start_egress
+  sbx_prepare_home
+  sbx_sandbox_args
+  sbx_run_sandbox || rc=$?
+  sbx_finish "$rc"
+}
+
+# sbx_parse_args ARGS... — the command line. Sets WORKDIR_ABS, WORK,
+# NET_ARGS, CA_FILES, REBUILD, RESUME, RESUME_ID, LIST_SESSIONS, CMD and,
+# with -p, EXT_PROXY, EXT_HOST and EXT_PORT (as given), EXT_FROM_HOST (as the
+# host reaches it) and EXT_TARGET (as the relay reaches it). A bad option
+# exits through sbx_usage.
+sbx_parse_args() {
+  local workdir=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -w) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
-          WORKDIR="$2"; shift 2 ;;
+          workdir="$2"; shift 2 ;;
       --net) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
           NET_ARGS+=("$2"); shift 2 ;;
       -p) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
@@ -994,145 +1139,107 @@ sbx_main() {
     overlay|ro|rw|rw+git|none) ;;
     *) echo "error: --work: unknown mode '$WORK' (overlay, ro, rw, rw+git or none)" >&2; sbx_usage 1 ;;
   esac
-  # No command → default to an interactive bash in the workdir: a bare
-  # `harrbjorn code` / `harrbjorn security` drops you into a shell to poke
-  # around (the TTY handling below attaches a terminal — -it — when one is
-  # present, so bash is interactive). Passing a command runs it instead.
-  if [[ $# -gt 0 ]]; then
-    local CMD=("$@")
-  else
-    local CMD=(bash)
-  fi
-  # -w is optional: the workspace defaults to the current directory. It is
-  # defined in every --work mode, also none: it keys the session (agent
-  # HOME) and identifies the project.
-  WORKDIR="${WORKDIR:-$PWD}"
-  [[ -d "$WORKDIR" ]] || { echo "error: workdir $WORKDIR does not exist" >&2; exit 1; }
-  # Physical path (symlinks resolved): the guard, the agent-HOME key and the
-  # mount must all see the directory that is actually mounted.
-  local WORKDIR_ABS
-  WORKDIR_ABS="$(cd "$WORKDIR" && pwd -P)"
-
-  # -------------------------------------------------------- external proxy
-  # -p host:port: an external forward proxy (e.g. Burp Suite) sees the
-  # sandbox's traffic: sandbox → relay → external proxy → harrbjorn's
-  # Smokescreen (its upstream, see sbx_start_proxy) → target. The allowlist
-  # is enforced as without -p. The session net stays --internal: proxy env
-  # vars are only a hint a hostile agent ignores, so the "no raw egress"
-  # layer must not depend on them. A per-session relay (sbx_start_relay) is
-  # the sandbox's only way out — to the external proxy, the model server and
-  # the host ports, nothing else. Fail-closed: if nothing answers on the port
-  # the session aborts before any resource exists, and if the external
-  # proxy does not send on to Smokescreen (sbx_burp_chained) it aborts
-  # before the sandbox starts — no fallback. The checks run from the host,
-  # with the address as given (host.containers.internal only exists inside
-  # container nets).
-  local ext_host ext_port ext_target ext_from_host
+  # No command → an interactive bash in the workdir: a bare `harrbjorn code`
+  # drops you into a shell (sbx_sandbox_args attaches a terminal when there
+  # is one).
+  if [[ $# -gt 0 ]]; then CMD=("$@"); else CMD=(bash); fi
+  # The workdir defaults to the current directory. It is defined in every
+  # --work mode, also none: it keys the session (agent HOME). Its physical
+  # path (symlinks resolved): the guard, the session key and the mount must
+  # all see the directory that is actually mounted.
+  workdir="${workdir:-$PWD}"
+  [[ -d "$workdir" ]] || { echo "error: workdir $workdir does not exist" >&2; exit 1; }
+  WORKDIR_ABS="$(cd "$workdir" && pwd -P)"
+  # -p host:port (see sbx_start_egress). The host checks use the address as
+  # given (host.containers.internal only exists inside container nets); the
+  # relay reaches host loopback through host.containers.internal.
   if [[ -n "$EXT_PROXY" ]]; then
-    ext_host="${EXT_PROXY%:*}"; ext_port="${EXT_PROXY##*:}"
-    ext_host="${ext_host#[}"; ext_host="${ext_host%]}"
-    if [[ -z "$ext_host" || "$EXT_PROXY" != *":"* || ! "$ext_port" =~ ^[0-9]+$ ]] \
-       || ! (( ext_port >= 1 && ext_port <= 65535 )); then
+    EXT_HOST="${EXT_PROXY%:*}"; EXT_PORT="${EXT_PROXY##*:}"
+    EXT_HOST="${EXT_HOST#[}"; EXT_HOST="${EXT_HOST%]}"
+    if [[ -z "$EXT_HOST" || "$EXT_PROXY" != *":"* || ! "$EXT_PORT" =~ ^[0-9]+$ ]] \
+       || ! (( EXT_PORT >= 1 && EXT_PORT <= 65535 )); then
       echo "error: -p: bad proxy '$EXT_PROXY' (need host:port, port 1-65535)" >&2
       sbx_usage 1
     fi
-    ext_from_host="$ext_host:$ext_port"
-    [[ "$ext_host" == *:* ]] && ext_from_host="[$ext_host]:$ext_port"
-    if ! sbx_tcp_probe "$ext_host" "$ext_port"; then
-      echo "error: -p: no forward proxy answering at $EXT_PROXY (fail-closed: no fallback, session not started)." >&2
-      exit 1
-    fi
-    # The relay reaches host loopback via host.containers.internal.
-    ext_target="$ext_host"
-    case "$ext_host" in
-      localhost|127.0.0.1|::1) ext_target="host.containers.internal" ;;
-      *:*) ext_target="[$ext_host]" ;;
+    EXT_FROM_HOST="$EXT_HOST:$EXT_PORT"
+    [[ "$EXT_HOST" == *:* ]] && EXT_FROM_HOST="[$EXT_HOST]:$EXT_PORT"
+    EXT_TARGET="$EXT_HOST"
+    case "$EXT_HOST" in
+      localhost|127.0.0.1|::1) EXT_TARGET="host.containers.internal" ;;
+      *:*) EXT_TARGET="[$EXT_HOST]" ;;
     esac
   fi
+}
 
-  # ---------------------------------------------------------------- .env
-  # Wrapper-preset (f.eks. SBX_PIDS fra run-pentest.sh) er satt før source;
-  # .env vinner alltid over preset, core-fallback vinner over ingenting.
+# sbx_load_config — .env and the settings. Reads EXT_PROXY and CA_FILES.
+# Sets MEMORY, CPUS, PIDS, NOFILE, LOCALE, RUNTIME, UPSTREAM_PORT,
+# KEEP_SESSIONS and CA_PEM (every extra CA, as PEM).
+sbx_load_config() {
+  # Settings come from the environment (also the CLI's presets, such as
+  # SBX_PIDS for security) and .env; .env wins, and the defaults here fill in
+  # what neither sets.
   if [[ -f "$SCRIPT_DIR/.env" ]]; then
     set -a; source "$SCRIPT_DIR/.env"; set +a
   fi
-  local SBX_MEMORY="${SBX_MEMORY:-4g}"
-  local SBX_CPUS="${SBX_CPUS:-2}"
-  local SBX_PIDS="${SBX_PIDS:-1024}"
-  local SBX_NOFILE; SBX_NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
-  # Terminal locale, injected as -e LANG so the host keyboard's multi-byte
-  # UTF-8 (å/ø/æ) works in interactive mode (the image defaults to the same).
-  # Must be a locale the image generated: nb_NO.UTF-8 (default) / en_US.UTF-8.
-  # .env wins; the value is not re-derived from the host on purpose (a C host
-  # would silently re-break it).
-  local SBX_LOCALE="${SBX_LOCALE:-nb_NO.UTF-8}"
-  # Egress: --net (sbx_resolve_net) is the session's network capability,
-  # resolved here before any resource exists. Open egress is --net @all —
-  # an explicit choice per session, never env: an exported
-  # SBX_OPEN_NETWORK from one session must not silently open another.
+  MEMORY="${SBX_MEMORY:-4g}"
+  CPUS="${SBX_CPUS:-2}"
+  PIDS="${SBX_PIDS:-1024}"
+  NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
+  # The terminal locale, injected as -e LANG so the host keyboard's
+  # multi-byte UTF-8 (å/ø/æ) works in interactive mode (the image defaults to
+  # the same). It must be a locale the image generated: nb_NO.UTF-8 (default)
+  # or en_US.UTF-8. It is not derived from the host on purpose (a C host
+  # would quietly break it again).
+  LOCALE="${SBX_LOCALE:-nb_NO.UTF-8}"
+  RUNTIME="${SBX_RUNTIME:-krun}"        # checked in sbx_preflight
+  # Open egress is --net @all, a choice per session — never env: an exported
+  # SBX_OPEN_NETWORK from one session must not quietly open another.
   if [[ -n "${SBX_OPEN_NETWORK+x}" ]]; then
     echo "warn: SBX_OPEN_NETWORK is ignored; egress follows --net (open egress: --net @all)." >&2
   fi
-  local OPEN_EGRESS=0
-  sbx_resolve_net "$WORKDIR_ABS" NET_ENTRIES HOST_PORTS OPEN_EGRESS NET_SETS \
-    ${NET_ARGS[@]+"${NET_ARGS[@]}"} || exit 1
-  # OCI runtime: krun (microVM, default) / runsc / crun. Checked hard in
-  # sbx_check_runtime (below, after the podman checks) — no silent fallback.
-  local SBX_RUNTIME="${SBX_RUNTIME:-krun}"
-  local MODE_TAG=""
-  if (( OPEN_EGRESS )); then
-    MODE_TAG=", open network"
-    echo "warn: open egress (--net @all): every destination is reachable — public, private (LAN, VPN), loopback and link-local, the host on every port included (logged)." >&2
-  fi
   # -p: the port harrbjorn's proxy is published on as the external proxy's
-  # upstream. Fixed (the external proxy's upstream setting is static), so
-  # one -p session at a time per port.
-  local SBX_UPSTREAM_PORT="${SBX_UPSTREAM_PORT:-3129}"
+  # upstream. Fixed (the external proxy's upstream setting is static), so one
+  # -p session at a time per port.
+  UPSTREAM_PORT="${SBX_UPSTREAM_PORT:-3129}"
   if [[ -n "$EXT_PROXY" ]]; then
-    MODE_TAG+=", external proxy"
-    if [[ ! "$SBX_UPSTREAM_PORT" =~ ^[0-9]{1,5}$ ]] || ! (( SBX_UPSTREAM_PORT >= 1 && SBX_UPSTREAM_PORT <= 65535 )); then
-      echo "error: SBX_UPSTREAM_PORT must be a port 1-65535 (got '$SBX_UPSTREAM_PORT')." >&2
+    if [[ ! "$UPSTREAM_PORT" =~ ^[0-9]{1,5}$ ]] || ! (( UPSTREAM_PORT >= 1 && UPSTREAM_PORT <= 65535 )); then
+      echo "error: SBX_UPSTREAM_PORT must be a port 1-65535 (got '$UPSTREAM_PORT')." >&2
       exit 1
     fi
   fi
-
-  # ----------------------------------------------------------- extra CAs
-  # --ca-cert FILE (repeatable) + SBX_CA_CERTS (colon-separated; env/.env):
-  # CAs to trust on top of the image's store, e.g. a TLS-inspecting
-  # middlebox's root. Validated here, before any resource exists. Used by
-  # the image builds (build secret, never stored in a layer) and by the
-  # sandbox (sbx-init.sh builds a combined bundle); not by the proxy, which
-  # only tunnels TLS.
-  if [[ -n "${SBX_CA_CERTS:-}" ]]; then
-    local env_cas=()
-    IFS=: read -r -a env_cas <<< "$SBX_CA_CERTS"
-    CA_FILES=("${env_cas[@]}" ${CA_FILES[@]+"${CA_FILES[@]}"})
-  fi
-  if (( ${#CA_FILES[@]} )); then
-    CA_PEM="$(sbx_ca_pem "${CA_FILES[@]}")" || exit 1
-    echo ">> extra CA: $(grep -c -- '-----BEGIN CERTIFICATE-----' <<< "$CA_PEM") certificate(s) from ${CA_FILES[*]}"
-  fi
-
-  # Workdir guard before anything is evaluated or created: the workdir is
-  # the sandbox's view of the host (rw with --work rw), so it must not
-  # contain anything the host runs or trusts. Applied in every mode.
-  sbx_check_workdir "$WORKDIR_ABS" "$HOME" "$SCRIPT_DIR" || exit 1
-
-  # ------------------------------------------------------------- session
-  # One HOME per session (see sbx_session_touch): without --resume the
-  # session gets a fresh HOME, so earlier sessions cannot affect it;
-  # --resume[=ID] reuses one as it was. Resolved and locked here, before any
-  # resource exists. --sessions lists them and exits.
-  local SESSION_BASE SESSION_ID="" AGENT_HOME
-  SESSION_BASE="$(sbx_agent_home "$STATE_DIR" "$SBX_USECASE" "$WORKDIR_ABS")"
-  sbx_check_agent_home "$STATE_DIR" "$SESSION_BASE" || exit 1
-  local SBX_KEEP_SESSIONS="${SBX_KEEP_SESSIONS:-10}"
-  if [[ ! "$SBX_KEEP_SESSIONS" =~ ^[1-9][0-9]*$ ]]; then
-    echo "error: SBX_KEEP_SESSIONS must be a positive integer (got '$SBX_KEEP_SESSIONS')." >&2
+  KEEP_SESSIONS="${SBX_KEEP_SESSIONS:-10}"
+  if [[ ! "$KEEP_SESSIONS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: SBX_KEEP_SESSIONS must be a positive integer (got '$KEEP_SESSIONS')." >&2
     exit 1
   fi
+  # Extra CAs: SBX_CA_CERTS (colon-separated) + --ca-cert, e.g. the root of a
+  # TLS-inspecting middlebox. For the image builds (sbx_build_image) and the
+  # sandbox (sbx-init.sh builds a combined bundle); not for the proxy, which
+  # only tunnels TLS.
+  local files=()
+  if [[ -n "${SBX_CA_CERTS:-}" ]]; then IFS=: read -r -a files <<< "$SBX_CA_CERTS"; fi
+  files+=(${CA_FILES[@]+"${CA_FILES[@]}"})
+  if (( ${#files[@]} )); then
+    CA_PEM="$(sbx_ca_pem "${files[@]}")" || exit 1
+    echo ">> extra CA: $(grep -c -- '-----BEGIN CERTIFICATE-----' <<< "$CA_PEM") certificate(s) from ${files[*]}"
+  fi
+}
+
+# sbx_resolve_session — which session. Reads WORKDIR_ABS, LIST_SESSIONS,
+# RESUME and RESUME_ID. Sets SESSION_BASE (the workdir's key directory,
+# sbx_agent_home) and, with --resume, SESSION_ID (a new session gets its id
+# in sbx_prepare_home). --sessions lists the sessions and exits.
+sbx_resolve_session() {
+  local listing=""
+  # The workdir is the sandbox's view of the host (writable with --work rw),
+  # so it must not contain anything the host runs or trusts. Every mode.
+  sbx_check_workdir "$WORKDIR_ABS" "$HOME" "$SCRIPT_DIR" || exit 1
+  # One HOME per session (see sbx_session_touch): without --resume the
+  # session gets a fresh HOME, so earlier sessions cannot affect it;
+  # --resume[=ID] reuses one as it was.
+  SESSION_BASE="$(sbx_agent_home "$STATE_DIR" "$SBX_USECASE" "$WORKDIR_ABS")"
+  sbx_check_agent_home "$STATE_DIR" "$SESSION_BASE" || exit 1
   if (( LIST_SESSIONS )); then
-    local listing=""
     [[ -d "$SESSION_BASE" ]] && listing="$(sbx_session_list "$SESSION_BASE")"
     if [[ -n "$listing" ]]; then
       echo "sessions for $SBX_USECASE in $WORKDIR_ABS (most recent first; resume with --resume or --resume=ID):"
@@ -1142,88 +1249,82 @@ sbx_main() {
     fi
     exit 0
   fi
-  if (( RESUME )); then
-    if [[ -n "$RESUME_ID" ]]; then
-      if [[ ! "$RESUME_ID" =~ $SBX_SESSION_ID_RE || ! -d "$SESSION_BASE/$RESUME_ID" || -L "$SESSION_BASE/$RESUME_ID" ]]; then
-        echo "error: --resume: no session $RESUME_ID for $SBX_USECASE in $WORKDIR_ABS (see --sessions)." >&2
-        exit 1
-      fi
-      SESSION_ID="$RESUME_ID"
-    elif ! SESSION_ID="$( [[ -d "$SESSION_BASE" ]] && sbx_session_latest "$SESSION_BASE")"; then
-      echo "error: --resume: no session to resume for $SBX_USECASE in $WORKDIR_ABS." >&2
+  (( RESUME )) || return 0
+  if [[ -n "$RESUME_ID" ]]; then
+    if [[ ! "$RESUME_ID" =~ $SBX_SESSION_ID_RE || ! -d "$SESSION_BASE/$RESUME_ID" || -L "$SESSION_BASE/$RESUME_ID" ]]; then
+      echo "error: --resume: no session $RESUME_ID for $SBX_USECASE in $WORKDIR_ABS (see --sessions)." >&2
       exit 1
     fi
-    sbx_session_lock "$SESSION_BASE" "$SESSION_ID" || exit 1
+    SESSION_ID="$RESUME_ID"
+  elif ! SESSION_ID="$( [[ -d "$SESSION_BASE" ]] && sbx_session_latest "$SESSION_BASE")"; then
+    echo "error: --resume: no session to resume for $SBX_USECASE in $WORKDIR_ABS." >&2
+    exit 1
   fi
-  # ------------------------------------------------------ model (pi)
-  # SBX_MODEL_* from env/.env (see SBX_MODEL_VARS), injected as env vars;
-  # sbx-init.sh writes pi's models.json/settings.json from them. A
-  # loopback base URL is pointed at the host through
-  # host.containers.internal; that port is a *trusted* proxy upstream
-  # (PROXY_TRUSTED) — a runtime exception, never a user allowlist entry.
-  # Values never go on podman's command line (visible in ps): MODEL_ENV
-  # holds NAME=VALUE and is exported only into the environment of the final
-  # `podman run`, which gets bare `-e NAME` (podman copies the value from
-  # its own environment).
-  local rec n cfg_url="" cfg_port=""
-  if [[ -n "${SBX_MODEL_BASE_URL:-}" ]]; then
-    cfg_url="$(sbx_model_url "$SBX_MODEL_BASE_URL")"
-    MODEL_ENV+=("SBX_MODEL_BASE_URL=$cfg_url")
-    for n in "${SBX_MODEL_VARS[@]}"; do
-      if [[ -n "${!n:-}" ]]; then MODEL_ENV+=("$n=${!n}"); fi
-    done
-    cfg_port="$(sbx_trusted_model_port "$cfg_url")"
-    if [[ -n "$cfg_port" ]]; then
-      PROXY_TRUSTED="host.containers.internal:$cfg_port"
-    fi
-    echo ">> model: ${SBX_MODEL:-?} at $cfg_url"
-  else
+  sbx_session_lock "$SESSION_BASE" "$SESSION_ID" || exit 1
+}
+
+# sbx_resolve_model — the model from SBX_MODEL_* (env/.env, see
+# SBX_MODEL_VARS); sbx-init.sh writes pi's models.json and settings.json from
+# them. Sets MODEL_ENV (NAME=VALUE for the sandbox), MODEL_URL (the base URL
+# as the sandbox sees it: loopback is pointed at the host through
+# host.containers.internal) and MODEL_PORT (its port when that is on the
+# host — a trusted host port, never an allowlist entry; else empty). The
+# values never go on podman's command line (visible in ps): see
+# sbx_run_sandbox.
+sbx_resolve_model() {
+  local n
+  if [[ -z "${SBX_MODEL_BASE_URL:-}" ]]; then
     # No model is required: a sandbox for bash, or pi logged in to a
     # provider of its own (open it with --net), works without one.
     echo "warn: no SBX_MODEL_BASE_URL (env/.env); pi gets no model settings." >&2
+    return 0
   fi
-  for rec in ${MODEL_ENV[@]+"${MODEL_ENV[@]}"}; do
-    CONFIG_ENV+=(-e "${rec%%=*}")
+  MODEL_URL="$(sbx_model_url "$SBX_MODEL_BASE_URL")"
+  MODEL_ENV+=("SBX_MODEL_BASE_URL=$MODEL_URL")
+  for n in "${SBX_MODEL_VARS[@]}"; do
+    if [[ -n "${!n:-}" ]]; then MODEL_ENV+=("$n=${!n}"); fi
   done
+  MODEL_PORT="$(sbx_trusted_model_port "$MODEL_URL")"
+  echo ">> model: ${SBX_MODEL:-?} at $MODEL_URL"
+}
 
-  # ------------------------------------------- model endpoint (implicit)
-  # Always open, derived from SBX_MODEL_BASE_URL, never a --net item: a
-  # local model server is a trusted host port (above); a remote base URL
-  # opens its host. A name on private addresses (an internal model server
-  # over https) also gets those addresses, port-scoped to the model port:
-  # Smokescreen's IP filter denies them whatever the ACL says. No base URL
-  # opens nothing. Moot with @all.
-  local model_net="" a e
-  if [[ -n "$cfg_port" ]]; then
-    model_net="host.containers.internal:$cfg_port"
+# sbx_resolve_egress — what the session may reach. Reads WORKDIR_ABS,
+# NET_ARGS, MODEL_URL, MODEL_PORT, WORK, RESUME, SESSION_BASE, SESSION_ID,
+# EXT_PROXY, EXT_PORT, EXT_TARGET and UPSTREAM_PORT. Sets NET_ENTRIES (the
+# allowlist), HOST_PORTS, NET_SETS, OPEN_EGRESS, PROXY_TRUSTED (the trusted
+# host ports, comma-separated host.containers.internal:PORT), CAPS
+# (sbx_caps_lines), RELAY_SPECS (-p) and MODE_TAG (for the log lines).
+sbx_resolve_egress() {
+  local model_net="" entries=() e p specs old_caps widened
+  sbx_resolve_net "$WORKDIR_ABS" NET_ENTRIES HOST_PORTS OPEN_EGRESS NET_SETS \
+    ${NET_ARGS[@]+"${NET_ARGS[@]}"} || exit 1
+  if (( OPEN_EGRESS )); then
+    MODE_TAG=", open network"
+    echo "warn: open egress (--net @all): every destination is reachable — public, private (LAN, VPN), loopback and link-local, the host on every port included (logged)." >&2
+  fi
+  if [[ -n "$EXT_PROXY" ]]; then MODE_TAG+=", external proxy"; fi
+
+  # The model endpoint is always open, and never a --net item: a local
+  # model server is a trusted host port, a remote base URL opens its host
+  # (sbx_model_entries). Moot with @all; no base URL opens nothing.
+  if [[ -n "$MODEL_PORT" ]]; then
+    model_net="host.containers.internal:$MODEL_PORT"
+    PROXY_TRUSTED="$model_net"
   elif (( OPEN_EGRESS )); then
     model_net="(open egress)"
-  elif [[ -n "$cfg_url" ]]; then
-    model_net="$(sbx_url_host "$cfg_url")"
-    if [[ -n "$model_net" ]] && ! _sbx_has "$model_net" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"}; then
-      NET_ENTRIES+=("$model_net")
-    fi
-    if [[ -n "$model_net" && ! "$model_net" =~ ^[0-9.]+$ && "$model_net" != *:* ]]; then
-      while IFS= read -r a; do
-        if [[ "$a" == *:* ]]; then e="[$a]:$(sbx_url_port "$cfg_url")"; else e="$a:$(sbx_url_port "$cfg_url")"; fi
-        _sbx_has "$e" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || NET_ENTRIES+=("$e")
-        model_net+=" $e"
-      done < <(sbx_private_addrs "$model_net")
-    fi
+  elif [[ -n "$MODEL_URL" ]]; then
+    mapfile -t entries < <(sbx_model_entries "$MODEL_URL")
+    for e in ${entries[@]+"${entries[@]}"}; do
+      _sbx_has "$e" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || NET_ENTRIES+=("$e")
+    done
+    model_net="${entries[*]-}"
   fi
-  local net_desc
-  net_desc="${NET_ARGS[*]-}"
-  echo ">> net: ${net_desc:-(model only)}; model endpoint: ${model_net:-n/a}"
+  echo ">> net: ${NET_ARGS[*]:-(model only)}; model endpoint: ${model_net:-n/a}"
   if (( ${#NET_SETS[@]} )); then echo ">> net sets: ${NET_SETS[*]}"; fi
 
-  # ---------------------------------------------------- host ports (explicit)
-  # --net host:PORT: host ports the sandbox may reach (test instances on the
-  # host, e.g. 8080). Each port becomes a trusted proxy upstream for
-  # host.containers.internal — an explicit, per-port runtime exception.
-  # The host address is link-local, so the proxy's IP filter refuses it
-  # whatever the allowlist says: without @all (which reaches everything)
-  # the host is only ever reachable here.
-  local p
+  # --net host:PORT: services on the host (test instances, e.g. 8080), each a
+  # trusted host port. Without @all (which reaches everything) the host is
+  # reachable through these and the model port only.
   for p in ${HOST_PORTS[@]+"${HOST_PORTS[@]}"}; do
     case ",$PROXY_TRUSTED," in
       *",host.containers.internal:$p,"*) ;;
@@ -1232,12 +1333,9 @@ sbx_main() {
   done
   if (( ${#HOST_PORTS[@]} )); then echo ">> host ports: ${HOST_PORTS[*]} (via host.containers.internal)"; fi
 
-  # ------------------------------------------------- capabilities (session)
-  # What this session gets, recorded with its HOME (sbx_session_caps_save,
-  # below). Resuming a HOME with more than it has had is allowed, with a
-  # warning before anything starts: whatever an earlier session planted in
-  # it gets the new capabilities too.
-  local CAPS old_caps widened
+  # What this session gets, recorded with its HOME (sbx_prepare_home).
+  # Resuming a HOME with more than it has had is allowed, with a warning:
+  # whatever an earlier session planted in it gets the new capabilities too.
   CAPS="$(sbx_caps_lines "$WORK" "$OPEN_EGRESS" "$PROXY_TRUSTED" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"})"
   if (( RESUME )); then
     if old_caps="$(sbx_session_caps_load "$SESSION_BASE" "$SESSION_ID")"; then
@@ -1250,30 +1348,22 @@ sbx_main() {
     fi
   fi
 
-  # ------------------------------------------------------- relay specs (-p)
-  # The external proxy plus every trusted host port (model server, host:PORT).
-  # In the sandbox host.containers.internal resolves to the relay, so each
-  # host port is relayed on the same port number. A host port equal to the
-  # external proxy's port only works when it IS the proxy.
-  local RELAY_SPECS=() _trusted=() t tp
   if [[ -n "$EXT_PROXY" ]]; then
-    RELAY_SPECS=("$ext_port:$ext_target:$ext_port")
-    IFS=',' read -r -a _trusted <<< "$PROXY_TRUSTED"
-    for t in ${_trusted[@]+"${_trusted[@]}"}; do
-      tp="${t##*:}"
-      if [[ "$tp" == "$ext_port" ]]; then
-        if [[ "$ext_target" != host.containers.internal ]]; then
-          echo "error: -p: host port $tp (model server or host:PORT) collides with the external proxy's port $ext_port on another host." >&2
-          exit 1
-        fi
-        continue
-      fi
-      RELAY_SPECS+=("$tp:host.containers.internal:$tp")
-    done
-    echo ">> external proxy: $EXT_PROXY via relay (${RELAY_SPECS[*]}); its upstream: harrbjorn's proxy on 127.0.0.1:$SBX_UPSTREAM_PORT"
+    specs="$(sbx_relay_specs "$EXT_PORT" "$EXT_TARGET" "$PROXY_TRUSTED")" || exit 1
+    mapfile -t RELAY_SPECS <<< "$specs"
+    echo ">> external proxy: $EXT_PROXY via relay (${RELAY_SPECS[*]}); its upstream: harrbjorn's proxy on 127.0.0.1:$UPSTREAM_PORT"
   fi
+}
 
-  # ----------------------------------------------------------- podman check
+# sbx_preflight — the host is ready: something answers at the external proxy
+# (-p), podman runs rootless and the runtime is usable. Reads EXT_PROXY,
+# EXT_HOST, EXT_PORT and RUNTIME. Sets RUNTIME_ARGS.
+sbx_preflight() {
+  # Fail-closed: no fallback when nothing answers at the external proxy.
+  if [[ -n "$EXT_PROXY" ]] && ! sbx_tcp_probe "$EXT_HOST" "$EXT_PORT"; then
+    echo "error: -p: no forward proxy answering at $EXT_PROXY (fail-closed: no fallback, session not started)." >&2
+    exit 1
+  fi
   if ! command -v "$PODMAN" >/dev/null 2>&1; then
     echo "error: podman not found in PATH." >&2
     exit 1
@@ -1286,28 +1376,15 @@ sbx_main() {
     echo "error: refusing to run rootful. Run as the sandbox user (no sudo)." >&2
     exit 1
   fi
+  sbx_check_runtime "$RUNTIME" || exit 1
+  RUNTIME_ARGS=(--runtime "$RUNTIME")
+  echo ">> runtime: $RUNTIME"
+}
 
-  # ------------------------------------------------------------ runtime check
-  # Fails hard, before any session resource is created, when the chosen
-  # runtime or /dev/kvm is unavailable — a quiet fallback to crun would drop
-  # the VM boundary without saying so.
-  sbx_check_runtime "$SBX_RUNTIME" || exit 1
-  RUNTIME_ARGS=(--runtime "$SBX_RUNTIME")
-  echo ">> runtime: $SBX_RUNTIME"
-
-  # ------------------------------------------------------------- session id
-  # $S is namespaced per usecase+second+PID; concurrent sessions can't
-  # collide, and sbx_reap_orphans only ever touches what it created.
-  S="${SBX_USECASE}-$(date +%s)-$$"
-  NET_NAME="sbx-$S-int"
-  SBX_NAME="sbx-$S"
-  SESSION_LOG="$STATE_DIR/logs/$S.jsonl"
-  trap sbx_cleanup EXIT
-
-  sbx_reap_orphans
-
-  # ------------------------------------------------------------ build
-  # Extra CAs reach the builds as a build secret (sbx_build_image).
+# sbx_build_images — the session's images, built when missing (all of them
+# with --rebuild). Reads S, CA_PEM, REBUILD and EXT_PROXY. The extra CAs go
+# to the builds in BUILD_CA, removed again right after.
+sbx_build_images() {
   if [[ -n "$CA_PEM" ]]; then
     mkdir -p "$STATE_DIR"
     BUILD_CA="$STATE_DIR/build-ca-$S.pem"
@@ -1325,46 +1402,69 @@ sbx_main() {
     sbx_build_image harrbjorn/sbx-relay:latest relay "$REBUILD" "$BUILD_CA"
   fi
   if [[ -n "$BUILD_CA" ]]; then rm -f "$BUILD_CA"; BUILD_CA=""; fi
+}
 
-  # ----------------------------------------------------------- network
-  # Always --internal: the sandbox has no route anywhere; its only way out is
-  # harrbjorn's proxy (allowlist → policy → proxy → readiness) or, with -p,
-  # the relay to the external proxy, whose upstream is harrbjorn's proxy.
+# sbx_start_egress — the session's network and its only way out. Reads S,
+# RUNTIME, NOFILE, OPEN_EGRESS, PROXY_TRUSTED, NET_ENTRIES and, with -p,
+# EXT_PROXY, EXT_FROM_HOST, RELAY_SPECS and UPSTREAM_PORT. Sets PROXY_NAME,
+# RELAY_NAME and RELAY_IP.
+#
+# The network is always --internal: the sandbox has no route anywhere. Its
+# way out is harrbjorn's proxy, or with -p host:port a relay to an external
+# forward proxy (e.g. Burp Suite) whose upstream is harrbjorn's proxy:
+# sandbox → relay → external proxy → Smokescreen → target, so the allowlist
+# holds as without -p. Proxy env vars are only a hint a hostile agent
+# ignores, so the "no raw egress" layer must not depend on them: the relay
+# forwards to the external proxy, the model server and the host ports,
+# nothing else. Fail-closed: when nothing answers at the external proxy the
+# session never gets here (sbx_preflight), and when it does not send on to
+# Smokescreen (sbx_burp_chained) the session stops before the sandbox starts.
+sbx_start_egress() {
   $PODMAN network create --internal "$NET_NAME" >/dev/null
   PROXY_NAME="sbx-$S-proxy"
-  local RELAY_IP=""
-  if [[ -n "$EXT_PROXY" ]]; then
-    RELAY_NAME="sbx-$S-relay"
-    sbx_start_relay "$SBX_RUNTIME" "${RELAY_SPECS[@]}"
-    RELAY_IP="$(sbx_container_ip "$RELAY_NAME" "$NET_NAME")"
-    # The host ports go through the relay only, never through Smokescreen.
-    sbx_proxy_config "$S" "$OPEN_EGRESS" "" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
-    sbx_start_proxy "$S" "$SBX_RUNTIME" "$SBX_NOFILE" "$OPEN_EGRESS" "$SBX_UPSTREAM_PORT"
-    if ! sbx_burp_chained "$PROXY_NAME" "$ext_from_host"; then
-      echo "error: -p: $EXT_PROXY does not send requests on to harrbjorn's proxy (canary never arrived). Make it the external proxy's upstream — in Burp: Settings > Network > Connections > Upstream proxy servers: destination host *, proxy 127.0.0.1:$SBX_UPSTREAM_PORT. Fail-closed: session not started." >&2
-      exit 1
-    fi
-    echo ">> external proxy sends on to harrbjorn's proxy (canary seen)"
-  else
+  if [[ -z "$EXT_PROXY" ]]; then
     sbx_proxy_config "$S" "$OPEN_EGRESS" "$PROXY_TRUSTED" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
-    sbx_start_proxy "$S" "$SBX_RUNTIME" "$SBX_NOFILE" "$OPEN_EGRESS"
+    sbx_start_proxy "$S" "$RUNTIME" "$NOFILE" "$OPEN_EGRESS"
+    return 0
   fi
+  RELAY_NAME="sbx-$S-relay"
+  sbx_start_relay "$RUNTIME" "${RELAY_SPECS[@]}"
+  RELAY_IP="$(sbx_container_ip "$RELAY_NAME" "$NET_NAME")"
+  # The trusted host ports go through the relay only, never through
+  # Smokescreen.
+  sbx_proxy_config "$S" "$OPEN_EGRESS" "" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
+  sbx_start_proxy "$S" "$RUNTIME" "$NOFILE" "$OPEN_EGRESS" "$UPSTREAM_PORT"
+  if ! sbx_burp_chained "$PROXY_NAME" "$EXT_FROM_HOST"; then
+    echo "error: -p: $EXT_PROXY does not send requests on to harrbjorn's proxy (canary never arrived). Make it the external proxy's upstream — in Burp: Settings > Network > Connections > Upstream proxy servers: destination host *, proxy 127.0.0.1:$UPSTREAM_PORT. Fail-closed: session not started." >&2
+    exit 1
+  fi
+  echo ">> external proxy sends on to harrbjorn's proxy (canary seen)"
+}
 
-  # ------------------------------------------------- agent HOME (per session)
-  # Claude Code and pi keep their state in HOME (settings, transcripts,
-  # caches). It lives on the host so a session can be resumed; the rest of
-  # the container filesystem stays read-only. keep-id maps container uid
-  # 1000 to this user's host uid, so no chown is needed.
-  #
-  # Keyed by usecase + absolute workdir: instances in different workdirs —
-  # or in different usecases with the same workdir — share no filesystem
-  # state. The key is flat (.sandbox/agent-home/<usecase>/<basename>-<hash>,
-  # see sbx_agent_home): a path mirroring the workdir would nest a
-  # subdirectory's HOME inside its parent's — rw for the parent's sessions.
-  #
-  # Each session has its own HOME below that key (resolved above): a new
-  # session's HOME is created empty here, a resumed one is reused as is.
-  # Sessions sit side by side; each mounts only its own.
+# sbx_prepare_home — the session's directories on the host. Reads S,
+# SESSION_BASE, CAPS, KEEP_SESSIONS, RESUME, WORK and WORKDIR_ABS. Sets
+# SESSION_ID (for a new session), AGENT_HOME, and OVL_DIR + OVL_PENDING
+# (--work overlay) or OUT_DIR (--work ro and none).
+#
+# Claude Code and pi keep their state in HOME (settings, transcripts,
+# caches). It lives on the host so a session can be resumed; the rest of the
+# container filesystem stays read-only. keep-id maps container uid 1000 to
+# this user's host uid, so no chown is needed. A new session's HOME is
+# created empty, a resumed one is reused as is; sessions sit side by side
+# below the workdir's key and each mounts only its own (sbx_agent_home).
+#
+# The interactive state of Claude Code (onboarding, the /work trust dialog,
+# the approved API key, the permission mode) is seeded by the image's init
+# step (code/sbx-init.sh) INSIDE the container — never by a host process.
+# Between runs the agent owns its HOME and can plant symlinks in it (e.g.
+# $HOME/.claude -> /work/...); a host-side seeder would follow them and write
+# wherever they point. The host-side touches here (mkdir/chmod, the session
+# index and lock files, removing pruned sessions) are safe: they happen in
+# the key directory, which is never mounted (only <key>/<session> is; the
+# workdir guard refuses workdirs at, above or inside the repo), rm does not
+# follow links inside a HOME, and sbx_check_agent_home refuses symlinks along
+# the path.
+sbx_prepare_home() {
   mkdir -p "$SESSION_BASE"
   sbx_check_agent_home "$STATE_DIR" "$SESSION_BASE" || exit 1
   chmod 0700 "$SESSION_BASE"
@@ -1379,137 +1479,100 @@ sbx_main() {
   chmod 0700 "$AGENT_HOME"
   sbx_session_touch "$SESSION_BASE" "$SESSION_ID"
   sbx_session_caps_save "$SESSION_BASE" "$SESSION_ID" "$CAPS"
-  sbx_session_prune "$SESSION_BASE" "$SBX_KEEP_SESSIONS"
+  sbx_session_prune "$SESSION_BASE" "$KEEP_SESSIONS"
   if (( RESUME )); then echo ">> session: $SESSION_ID (resumed)"; else echo ">> session: $SESSION_ID (new)"; fi
 
-  # Pre-seeding of Claude Code's interactive state (onboarding, /work trust
-  # dialog, approved API key, permission mode) is done by the image's init
-  # step (code/sbx-init.sh) INSIDE the container — never by a host process.
-  # Between runs the agent owns this directory and can plant symlinks in it
-  # (e.g. $HOME/.claude -> /work/...); a host-side seeder would follow them
-  # and write wherever the link points. Inside the container the same writes
-  # can only reach mounts the agent already fully controls.
-  # The host-side touches above (mkdir/chmod, the session index and lock
-  # files, removing pruned sessions) are safe: they happen in the key
-  # directory, which is never mounted (only <key>/<session> is; the workdir
-  # guard refuses workdirs at, above or inside the repo), rm does not follow
-  # links inside a HOME, and sbx_check_agent_home refuses symlinks along
-  # the path.
-
-  # ------------------------------------------------------- proxy env (container)
-  # Where the container's traffic goes: the per-session Smokescreen by
-  # default, or with -p the relay to the external proxy. With -p,
-  # SBX_EXTERNAL_PROXY lets sbx-init.sh detect Burp and install its CA from
-  # http://<proxy>/cert (fetched past the proxy env — the listener itself
-  # serves it). host.containers.internal resolves to the relay (--add-host)
-  # and is in NO_PROXY: an external proxy on the host cannot resolve that
-  # name, so host traffic (model server, host ports) goes to the relay
-  # directly. The default branch must NOT list it there: on the --internal
-  # net the host is only reachable through Smokescreen (PROXY_TRUSTED).
-  local EXTRA_RUN=()
-  if [[ -n "$EXT_PROXY" ]]; then
-    local rp="http://$RELAY_NAME:$ext_port"
-    PROXY_ENV=(-e HTTP_PROXY="$rp" -e http_proxy="$rp"
-               -e HTTPS_PROXY="$rp" -e https_proxy="$rp"
-               -e NO_PROXY='localhost,127.0.0.1,::1,host.containers.internal' -e no_proxy='localhost,127.0.0.1,::1,host.containers.internal'
-               -e SBX_EXTERNAL_PROXY="$rp")
-    EXTRA_RUN=(--add-host "host.containers.internal:$RELAY_IP")
-  else
-    PROXY_ENV=(-e HTTP_PROXY="http://$PROXY_NAME:$PROXY_PORT" -e http_proxy="http://$PROXY_NAME:$PROXY_PORT"
-               -e HTTPS_PROXY="http://$PROXY_NAME:$PROXY_PORT" -e https_proxy="http://$PROXY_NAME:$PROXY_PORT"
-               -e NO_PROXY='localhost,127.0.0.1,::1' -e no_proxy='localhost,127.0.0.1,::1')
-  fi
-
-  # ------------------------------------------------------------- mounts
-  # --work selects what the sandbox gets of the workdir:
-  #  overlay (default) — /work is an overlay over the workdir with a
-  #    per-session upperdir: the host's workdir (and .git) is never written
-  #    or relabeled during the session; the changes come out as a patch
-  #    afterwards (sbx_overlay_finish).
-  #  ro / none — the workdir read-only at /work, or not mounted at all (an
-  #    empty read-only tmpfs instead: podman refuses `-w /work` with nothing
-  #    mounted there); the agent's way out is a writable /out per session
-  #    (.sandbox/out/<S>, shown afterwards by sbx_out_finish).
-  #  rw — the workdir is rw, but its .git is mounted read-only on top: git
-  #    config (core.fsmonitor, core.hooksPath, ...) and hooks written by the
-  #    agent would run on the HOST at the next git command there — many
-  #    shell prompts run `git status` on cd. Only an existing top-level .git
-  #    directory is covered: a .git the agent creates (also in a
-  #    subdirectory, or when the workdir is not a repo) and a .git file
-  #    (worktree/submodule, which the agent can repoint) stay writable.
-  #  rw+git — rw without the .git cover.
+  # --work: the overlay's per-session directory (sbx_overlay_finish) or the
+  # session's /out (sbx_out_finish); see sbx_mount_args.
   case "$WORK" in
     overlay)
       OVL_DIR="$STATE_DIR/overlay/$S"
       mkdir -p "$OVL_DIR/up" "$OVL_DIR/wk" "$OVL_DIR/out"
       chmod 0700 "$OVL_DIR"
       OVL_PENDING="$OVL_DIR"
-      MOUNTS=(-v "$WORKDIR_ABS:/work:O,upperdir=$OVL_DIR/up,workdir=$OVL_DIR/wk")
       ;;
     ro|none)
       OUT_DIR="$STATE_DIR/out/$S"
       mkdir -p "$OUT_DIR"
       chmod 0700 "$OUT_DIR"
-      if [[ "$WORK" == ro ]]; then
-        MOUNTS=(-v "$WORKDIR_ABS:/work:ro,z" -v "$OUT_DIR:/out:z")
-      else
-        MOUNTS=(--tmpfs /work:ro,size=1m,mode=0555 -v "$OUT_DIR:/out:z")
-      fi
       ;;
-    rw|rw+git)
-      MOUNTS=(-v "$WORKDIR_ABS:/work:z")
+    rw+git)
       if [[ -d "$WORKDIR_ABS/.git" && ! -L "$WORKDIR_ABS/.git" ]]; then
-        if [[ "$WORK" == rw+git ]]; then
-          echo "warn: --work rw+git: the agent can write .git (hooks, config); git run on the host in $WORKDIR_ABS will execute what it plants." >&2
-        else
-          MOUNTS+=(-v "$WORKDIR_ABS/.git:/work/.git:ro")
-        fi
+        echo "warn: --work rw+git: the agent can write .git (hooks, config); git run on the host in $WORKDIR_ABS will execute what it plants." >&2
       fi
       ;;
   esac
+}
 
-  # ------------------------------------------------------------- sandbox
-  # -i is always required so stdin reaches the container; -t only with a TTY.
+# sbx_sandbox_args — the sandbox's `podman run` arguments, without side
+# effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
+# EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, AGENT_HOME,
+# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, NOFILE and CMD. Sets
+# SANDBOX_ARGS.
+sbx_sandbox_args() {
+  local t=-i rec mounts=() proxy_env=() model_env=()
+  # -i always, so stdin reaches the container; -t only with a TTY.
+  [[ -t 0 && -t 1 ]] && t=-it
+  _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR")
+  if [[ -n "$EXT_PROXY" ]]; then
+    _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
+  else
+    _sbx_read0 proxy_env < <(sbx_proxy_env "http://$PROXY_NAME:$PROXY_PORT")
+  fi
+  # Bare -e NAME: podman copies the value from its own environment.
+  for rec in ${MODEL_ENV[@]+"${MODEL_ENV[@]}"}; do model_env+=(-e "${rec%%=*}"); done
   # tmpfs mounts need no uid=/gid=: keep-id makes container 1000 == host
-  # 1000, and rootless podman rejects uid=/gid= options anyway.
-  T="-i"
-  [[ -t 0 && -t 1 ]] && T="-it"
+  # 1000, and rootless podman rejects uid=/gid= options anyway. PI_*: no
+  # install telemetry and no pi.dev version check for pi; model-catalog
+  # refreshes stay possible and go through the proxy.
+  SANDBOX_ARGS=(
+    --rm "$t" --name "sbx-$S"
+    "${RUNTIME_ARGS[@]}"
+    --userns=keep-id:uid=1000,gid=1000
+    --network "$NET_NAME"
+    --user 1000:1000
+    "${mounts[@]}" -v "$AGENT_HOME:/home/agent:z" -w /work
+    ${model_env[@]+"${model_env[@]}"}
+    ${CA_PEM:+-e SBX_EXTRA_CA_PEM}
+    "${proxy_env[@]}"
+    -e HOME=/home/agent
+    -e LANG="$LOCALE"
+    -e DISABLE_TELEMETRY=1 -e DO_NOT_TRACK=1 -e DISABLE_AUTOUPDATER=1
+    -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1
+    --read-only
+    --tmpfs /tmp:size=1g,mode=1777
+    --tmpfs /var/tmp:size=256m,mode=1777
+    --cap-drop ALL --security-opt no-new-privileges:true
+    --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS"
+    --ulimit "nofile=$NOFILE:$NOFILE"
+    "$SBX_IMAGE" "${CMD[@]}"
+  )
+}
 
+# sbx_run_sandbox — run the sandbox and return its exit status. Reads
+# SANDBOX_ARGS, MODEL_ENV and CA_PEM, and for the log line WORKDIR_ABS, WORK,
+# AGENT_HOME, CMD and MODE_TAG. MODEL_ENV and the extra CAs are exported in
+# a subshell, into this podman process only (the subshell resets the traps,
+# so the session cleanup still runs once, in sbx_main's shell).
+sbx_run_sandbox() {
   echo ">> sandbox [$SBX_USECASE]: image=$SBX_IMAGE workdir=$WORKDIR_ABS work=$WORK agent_home=$AGENT_HOME cmd=${CMD[*]}${MODE_TAG}"
-  # Subshell: MODEL_ENV is exported for this podman process only (traps are
-  # reset in the subshell, so the session cleanup still runs once, here).
-  local rc=0
   (
     if (( ${#MODEL_ENV[@]} )); then export "${MODEL_ENV[@]}"; fi
     if [[ -n "$CA_PEM" ]]; then export SBX_EXTRA_CA_PEM="$CA_PEM"; fi
-    $PODMAN run --rm $T --name "$SBX_NAME" \
-      "${RUNTIME_ARGS[@]}" \
-      --userns=keep-id:uid=1000,gid=1000 \
-      --network "$NET_NAME" \
-      ${EXTRA_RUN[@]+"${EXTRA_RUN[@]}"} \
-      --user 1000:1000 \
-      "${MOUNTS[@]}" -v "$AGENT_HOME:/home/agent:z" -w /work \
-      "${CONFIG_ENV[@]}" \
-      ${CA_PEM:+-e SBX_EXTRA_CA_PEM} \
-      "${PROXY_ENV[@]}" \
-      -e HOME=/home/agent \
-      -e LANG="$SBX_LOCALE" \
-      -e DISABLE_TELEMETRY=1 -e DO_NOT_TRACK=1 -e DISABLE_AUTOUPDATER=1 \
-      -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
-      --read-only \
-      --tmpfs /tmp:size=1g,mode=1777 \
-      --tmpfs /var/tmp:size=256m,mode=1777 \
-      --cap-drop ALL --security-opt no-new-privileges:true \
-      --pids-limit "$SBX_PIDS" --memory "$SBX_MEMORY" --cpus "$SBX_CPUS" \
-      --ulimit "nofile=$SBX_NOFILE:$SBX_NOFILE" \
-      "$SBX_IMAGE" "${CMD[@]}"
-  ) || rc=$?
-  # (PI_*: same intent for pi — no install telemetry, no pi.dev version check;
-  #  model-catalog refreshes stay possible and go through the proxy.)
+    $PODMAN run "${SANDBOX_ARGS[@]}"
+  )
+}
 
+# sbx_finish RC — after the sandbox: how to resume the session, the
+# overlay's patch (sbx_overlay_finish) or what the agent left in /out
+# (sbx_out_finish). Reads SESSION_ID, WORK, RUNTIME, OVL_DIR, WORKDIR_ABS, S
+# and OUT_DIR. Returns RC, the sandbox's exit status, or 1 when the agent
+# succeeded but its patch could not be built.
+sbx_finish() {
+  local rc="$1"
   echo ">> session $SESSION_ID kept: resume with --resume (most recent) or --resume=$SESSION_ID" >&2
   if [[ "$WORK" == overlay ]]; then
-    sbx_overlay_finish "$SBX_RUNTIME" "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \
+    sbx_overlay_finish "$RUNTIME" "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \
       || { (( rc )) || rc=1; }
   fi
   if [[ -n "$OUT_DIR" ]]; then sbx_out_finish "$OUT_DIR"; fi
