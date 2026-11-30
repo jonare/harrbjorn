@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """lib/policy.py — the proxy's per-session policy and private addresses.
 
-lib/sandbox.sh runs this on the host, always with python3 -I: isolated, so
-nothing is imported from the cwd (normally the workdir, where the agent
-writes) or through PYTHON* and the user site.
+lib/egress.sh and lib/net.sh run this on the host, always with python3 -I:
+isolated, so nothing is imported from the cwd (normally the workdir, where
+the agent writes) or through PYTHON* and the user site.
 
   policy.py write OUTDIR ALLOWLIST OPEN TRUSTED PORT
       Write Smokescreen's config to OUTDIR (mounted read-only at /config in

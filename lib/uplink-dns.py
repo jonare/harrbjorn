@@ -4,7 +4,7 @@
 Reads `resolvectl status --json=short` on stdin and prints the servers, one
 per line, in system order: the current server first, then every link's.
 Loopback stubs (127.0.0.0/8, ::1) are dropped. Exits 1 when stdin is not
-that JSON. lib/sandbox.sh runs it with python3 -I (see lib/policy.py).
+that JSON. lib/egress.sh runs it with python3 -I (see lib/policy.py).
 """
 import json
 import sys

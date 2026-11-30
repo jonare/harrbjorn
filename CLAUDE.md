@@ -7,7 +7,7 @@ per usecase.
 
 ## Bilder må bygges på nytt ved endringer
 
-`build_image` i `lib/sandbox.sh` bygger **bare** hvis bildet mangler, med mindre
+`sbx_build_image` i `lib/runtime.sh` bygger **bare** hvis bildet mangler, med mindre
 `--rebuild` gis. Endringer i kilde som bakker inn i bildene — `code/sbx-init.sh`,
 `code/Dockerfile`, `pentest/Dockerfile`, `proxy/Dockerfile`, `relay/Dockerfile`,
 `relay/relay.sh` — **propagerer ikke**

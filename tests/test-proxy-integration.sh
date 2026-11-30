@@ -18,7 +18,7 @@
 #
 # The test sets up two independent proxy instances (one per policy mode),
 # each with its own --internal network — the same setup as production in
-# lib/sandbox.sh, including the proxy run command and readiness probe. A
+# lib/egress.sh, including the proxy run command and readiness probe. A
 # deterministic origin (tests/origin.py) runs on the host, a second one on
 # a port that is not trusted.
 #
@@ -74,7 +74,7 @@ $PODMAN ps -a --format '{{.Names}}' 2>/dev/null | grep '^sbxtest-' \
 $PODMAN network ls --format '{{.Name}}' 2>/dev/null | grep '^sbxtest-' \
   | xargs -r $PODMAN network rm >/dev/null 2>&1 || true
 
-# ---- shared pieces from lib/sandbox.sh ---------------------------------------------
+# ---- shared pieces from lib/ (lib/sandbox.sh) --------------------------------------
 source "$T_REPO/lib/sandbox.sh"
 set +e
 
@@ -107,7 +107,7 @@ echo ">> origins: 0.0.0.0:$ORIGIN_PORT (trusted), 0.0.0.0:$OTHER_PORT (not trust
 # ---- proxy stacks (as in production) ---------------------------------------------
 # start_stack <open|enforce> — network + policy + proxy container + readiness.
 # Prints "net proxy ip" on stdout. Mirrors production's proxy run command in
-# lib/sandbox.sh (two networks: the podman network for the host mapping
+# lib/egress.sh (two networks: the podman network for the host mapping
 # 169.254.1.2 + the internal one as the only way out).
 start_stack() {
   local mode="$1" open net proxy pol resolv dns merged ip
