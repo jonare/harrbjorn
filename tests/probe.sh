@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# tests/probe.sh — HTTP-probe mot egress-proxyen.
+# tests/probe.sh — HTTP probe against the egress proxy.
 #
-# Kjøres I KLIENTCONTAINEREN (fedora-basert, ingen curl): rå /dev/tcp +
-# håndskrevet HTTP. Test-driveren (test-proxy-integration.sh) pakker hvert
-# påkall i en throwaway-klient på nettverket.
+# Runs INSIDE THE CLIENT CONTAINER (fedora-based, no curl): raw /dev/tcp +
+# hand-written HTTP. The test driver (test-proxy-integration.sh) wraps each
+# call in a throwaway client on the network.
 #
-# Bruk:
-#   ready   <proxy_ip>                 én TCP-tilkobling til :3128 (exit 0/1)
-#   get     <proxy_ip> <url> [host]    GET absolutt-URI via proxy
-#   post    <proxy_ip> <url> <body>    POST med X-Test-Header: keepme-value
-#   connect <proxy_ip> <host:port>     CONNECT; deretter GET / over tunnelen
+# Usage (the proxy's IP first):
+#   <proxy_ip> ready                   one TCP connection to :3128 (exit 0/1)
+#   <proxy_ip> get <url> [host]        GET an absolute URI via the proxy
+#   <proxy_ip> post <url> <body>       POST with X-Test-Header: keepme-value
+#   <proxy_ip> connect <host:port>     CONNECT; then GET / over the tunnel
 #
 # Output (stdout):
-#   STATUS: <statuslinje>
-#   HDR:   <responsheader slik den ble sendt>
-#   BODY_BEGIN / BODY_END  (body-bytt som base64, ett linje —
-#                           byte-eksakt; base64 -d gir kroppen)
+#   STATUS: <status line>
+#   HDR:   <response header as it was sent>
+#   BODY_BEGIN / BODY_END  (body bytes as base64, one line —
+#                           byte-exact; base64 -d gives the body)
 set -u
 IP="$1"; MODE="$2"; shift 2
 P=3128
@@ -23,11 +23,12 @@ P=3128
 exec 3<>/dev/tcp/"$IP"/"$P" 2>/dev/null || { echo "TCP_CONNECT_FAILED"; exit 1; }
 
 SC="" CL=""
-# Les statuslinje + header til tom linje; husk statuskode og Content-Length.
+# Read the status line + headers up to the blank line; remember the status
+# code and Content-Length.
 read_headers() {
   local line
   while IFS= read -r -t 5 line <&3; do
-    line="${line%$'\r'}"   # svar bruker CRLF; read beholders \r ellers
+    line="${line%$'\r'}"   # responses use CRLF; read keeps the \r otherwise
     [[ -z "$line" ]] && break
     if [[ "$line" == HTTP/* ]]; then
       echo "STATUS: $line"
@@ -41,16 +42,17 @@ read_headers() {
   done
 }
 
-# Les body til fil: nøyaktig CL-bytt om kjent, ellers til EOF (256KiB-cap).
-# timeout på begge vegar: ei halåpen tilkobling må aldri henge testen.
+# Read the body to a file: exactly CL bytes if known, else EOF (256KiB cap).
+# timeout in both cases: a half-open connection must never hang the test.
 read_body() {
   local f="$1" n=262144
   [[ -n "$CL" ]] && n="$CL"
   timeout 8 head -c "$n" <&3 > "$f" 2>/dev/null || true
 }
 
-# Bare les body på suksess-svar (2xx/3xx): 4xx-avvisninger krever aldri
-# body, og å vente på de ville koste timeout-tid per tilfelle.
+# Only read the body on success responses (2xx/3xx): the body of a 4xx
+# refusal is never needed, and waiting for it would cost timeout time per
+# case.
 read_body_if_ok() {
   [[ "$SC" == 2* || "$SC" == 3* ]] || return 0
   read_body "$1"
@@ -104,7 +106,7 @@ case "$MODE" in
     echo "STATUS: $line"
     case "$line" in
       HTTP/*[23]*)
-        # Tunnelen er åpen; drain resten av headerblokken (skal være tom).
+        # Tunnel open; drain the rest of the header block (should be empty).
         while IFS= read -r -t 5 line <&3; do
           line="${line%$'\r'}"
           [[ -z "$line" ]] && break

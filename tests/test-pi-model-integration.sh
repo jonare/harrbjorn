@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# tests/test-pi-model-integration.sh — pi i code-bildet mot modellconfigen
-# sbx-init.sh skriver fra SBX_MODEL_*: ekte pi, falsk OpenAI-kompatibel
-# server inne i samme container (ingen nett, ingen host-tjeneste).
+# tests/test-pi-model-integration.sh — pi in the code image against the
+# model config sbx-init.sh writes from SBX_MODEL_*: real pi, a fake
+# OpenAI-compatible server inside the same container (no network, no host
+# service).
 #
-# Dekker at pi, uten flagg:
-#  1. bruker harrbjorn-provideren og SBX_MODEL som standard
-#  2. snakker OpenAI-API-et (POST .../v1/chat/completions)
-#  3. sender nøkkelen som `Authorization: Bearer` (det vLLMs --api-key sjekker)
+# Covers that pi, without flags:
+#  1. uses the harrbjorn provider and SBX_MODEL as the default
+#  2. speaks the OpenAI API (POST .../v1/chat/completions)
+#  3. sends the key as `Authorization: Bearer` (what vLLM's --api-key checks)
 #
-# sbx-init.sh tas fra kilden (montert), ikke fra bildet, så testen gjelder
-# koden i repoet; pi er bildets.
+# sbx-init.sh is taken from the source (mounted), not from the image, so the
+# test covers the code in the repo; pi is the image's.
 #
-# Krevd: podman, harrbjorn/code:latest. Runtime SBX_RUNTIME (default krun;
-# SBX_RUNTIME=crun uten KVM).
-# Kjør: bash tests/test-pi-model-integration.sh
+# Requires: podman, harrbjorn/code:latest. Runtime SBX_RUNTIME (default krun;
+# SBX_RUNTIME=crun without KVM).
+# Run: bash tests/test-pi-model-integration.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 PODMAN="${PODMAN:-podman}"
 IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
 die() { echo "ABORT $1" >&2; exit 1; }
-command -v "$PODMAN" >/dev/null || die "podman mangler"
-"$PODMAN" image exists "$IMAGE" || die "$IMAGE mangler (harrbjorn code --rebuild)"
+command -v "$PODMAN" >/dev/null || die "podman not found"
+"$PODMAN" image exists "$IMAGE" || die "$IMAGE missing (harrbjorn code --rebuild)"
 
-# Falsk server: logger metode, sti, Authorization og body; svarer med en
-# minimal strømmet chat completion.
+# Fake server: logs path, Authorization and body; answers with a
+# minimal streamed chat completion.
 cat > "$T_TMP/fake.py" <<'PY'
 import http.server, json
 class H(http.server.BaseHTTPRequestHandler):
@@ -57,11 +58,11 @@ field() { python3 -c 'import json,sys; v=json.loads(sys.argv[1])
 for k in sys.argv[2:]: v=v[k]
 print(v)' "$req" "$@" 2>/dev/null; }
 
-assert_ne    "pi sendte en forespørsel"    "" "$req"
+assert_ne    "pi sent a request"           "" "$req"
 assert_eq    "OpenAI chat completions"     /v1/chat/completions "$(field path)"
-assert_eq    "nøkkelen som Bearer"         "Bearer test-key-123" "$(field auth)"
-assert_eq    "SBX_MODEL som standard"      m-test "$(field body model)"
-assert_match "pi fikk svaret"              '(^|'$'\n'')OK($|'$'\n'')' "$(sed -n '/^--- pi$/,/^--- req$/p' <<< "$out")"
+assert_eq    "the key as Bearer"           "Bearer test-key-123" "$(field auth)"
+assert_eq    "SBX_MODEL as the default"    m-test "$(field body model)"
+assert_match "pi got the answer"           '(^|'$'\n'')OK($|'$'\n'')' "$(sed -n '/^--- pi$/,/^--- req$/p' <<< "$out")"
 (( t_fail )) && echo "$out" >&2
 
 t_summary
