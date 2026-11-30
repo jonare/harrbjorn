@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Deterministisk test-originsjever til test-proxy-integration.sh.
+"""Deterministic test origin for test-proxy-integration.sh.
 
-Kjører PÅ HOSTEN (ikke i container) og lytter på 0.0.0.0 — ikke 127.0.0.1:
-en host-tjeneste bundet til loopback når ikke via 169.254.1.2
-(host.containers.internal) fra containeren.
+Runs ON THE HOST (not in a container) and listens on 0.0.0.0, not
+127.0.0.1: a host service bound to loopback is not reachable from the
+container via 169.254.1.2 (host.containers.internal).
 
-Svarer med faste, kjente verdier slik at testen kan verifisere at proxyen
-slår igjennom uten å endre noe:
-  GET /known.txt  -> fast body + X-Test-Header: keepme-value + Content-Length
-  GET /           -> "origin-home\n" (bekrefter at CONNECT-tunnelen kom frem)
-  POST /echo      -> echo av method/host/x-test-header/content-length/body-sha256
+Answers with fixed, known values so the test can check that the proxy
+passes things through unchanged:
+  GET /known.txt  -> fixed body + X-Test-Header: keepme-value + Content-Length
+  GET /           -> "origin-home\n" (the CONNECT tunnel got through)
+  POST /echo      -> echo of method/host/x-test-header/content-length/body-sha256
 
-Prints på stdout ved oppstart (testen leser disse):
-  origin-sha256=<sha256 av known.txt-body>
-  origin-port=<faktisk port>
+Prints on stdout at startup (the test reads these):
+  origin-sha256=<sha256 of the known.txt body>
+  origin-port=<the actual port>
   origin-marker=keepme-value
 """
 import hashlib
