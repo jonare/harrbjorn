@@ -605,4 +605,22 @@ FAKE_PODMAN_SANDBOX_RC=4 run_main --work rw true
 assert_eq     "no overlay: the exit status is kept" 4 "$MAIN_RC"
 assert_fails  "no overlay: no helper"              helper_run H
 
+# ------------------------------------------------------ after the sandbox
+# The terminal is restored right after the sandbox, before harrbjorn writes
+# anything else; then a line marks where the sandbox's output ends.
+run_main true
+sandbox_run SR; at_sandbox="$CALL_AT"
+has_call term-restore; at_restore="$CALL_AT"
+helper_run H; at_helper="$CALL_AT"
+if [[ -n "$at_restore" ]] && (( at_sandbox < at_restore && at_restore < at_helper )); then
+  ok "after: terminal restored between the sandbox and the patch helper"
+else
+  bad "after: terminal restored between the sandbox and the patch helper" \
+      "sandbox=$at_sandbox restore=${at_restore:-none} helper=$at_helper"
+fi
+assert_match  "after: the end of the sandbox is marked" '>> sandbox exited \(status 0\)' "$MAIN_ERR"
+assert_match  "after: ... before the report"       'sandbox exited[^\n]*'$'\n''>> session ' "$MAIN_ERR"
+FAKE_PODMAN_SANDBOX_RC=3 run_main --work rw true
+assert_match  "after: with the sandbox's status"   '>> sandbox exited \(status 3\)' "$MAIN_ERR"
+
 t_summary

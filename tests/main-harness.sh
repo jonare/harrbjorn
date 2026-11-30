@@ -13,6 +13,8 @@
 # return $FAKE_RESOLVE (space-separated addresses), empty by default. The
 # external-proxy canary (sbx_burp_chained) is logged as the call
 # `burp-chained PROXY EXTERNAL` and answers $FAKE_BURP_CHAINED_RC (0).
+# sbx_term_restore (a no-op here: no terminal) is logged as the call
+# `term-restore`, so its place among the podman calls can be checked.
 #
 # sandbox_run ARR, proxy_run ARR, relay_run ARR: fill ARR with the
 # session's `podman run` of the sandbox, the proxy or the relay.
@@ -43,6 +45,7 @@ run_main() {
       sbx_http_probe() { return 0; }
       _sbx_resolve() { [[ -z "${FAKE_RESOLVE:-}" ]] || printf "%s\n" $FAKE_RESOLVE; }
       sbx_burp_chained() { printf "%s\0" 3 burp-chained "$@" >> "$FAKE_PODMAN_LOG"; return "${FAKE_BURP_CHAINED_RC:-0}"; }
+      sbx_term_restore() { printf "%s\0" 1 term-restore >> "$FAKE_PODMAN_LOG"; }
       shift; sbx_main "$@"
     ' _ "$HR" "$@" 2>&1 >"$T_TMP/main.out"
   )"
