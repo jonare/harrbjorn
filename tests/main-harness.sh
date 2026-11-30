@@ -2,7 +2,7 @@
 # tests/main-harness.sh — hermetic harness for unit tests of sbx_main.
 #
 # Source after tests/lib.sh. Builds, under $T_TMP:
-#   repo/   copy of lib/*.sh + net/ sets (SCRIPT_DIR; .sandbox/ lands here)
+#   repo/   copy of lib/ (*.sh, *.py) + net/ sets (SCRIPT_DIR; .sandbox/ lands here)
 #   home/   fake $HOME;  home/proj = default workdir
 #   bin/    fake podman, crun and resolvectl first in PATH
 # and provides run_main ARGS... which runs sbx_main (code usecase, crun,
@@ -19,7 +19,7 @@
 
 HR="$T_TMP/repo"; HH="$T_TMP/home"; HB="$T_TMP/bin"; PLOG="$T_TMP/podman.log"
 mkdir -p "$HR/lib" "$HH/proj" "$HB"
-cp "$T_REPO"/lib/*.sh "$HR/lib/"
+cp "$T_REPO"/lib/*.sh "$T_REPO"/lib/*.py "$HR/lib/"
 cp -r "$T_REPO/net" "$HR/"
 cp "$T_REPO/tests/fake-podman" "$HB/podman"
 printf '#!/bin/sh\nexit 0\n' > "$HB/crun"

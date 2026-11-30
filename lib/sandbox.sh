@@ -391,37 +391,20 @@ sbx_caps_widened() {
   return 0
 }
 
-# Print the host's upstream DNS servers, one per line, in system order.
-# The proxy needs these as its only nameservers (not the loopback stubs in
-# /etc/resolv.conf, not the internal net's aardvark). Stub/loopback
+# sbx_uplink_dns — the host's upstream DNS servers, one per line, in system
+# order. The proxy needs these as its only nameservers (not the loopback
+# stubs in /etc/resolv.conf, not the internal net's aardvark). Stub/loopback
 # addresses are filtered at every layer.
 #
 # Every host-side python3 runs with -I (isolated): sbx_main runs from the
-# user's cwd, normally the workdir, and `python3 -c` / `python3 -` would
-# otherwise import from it before the stdlib — a json.py the agent left
-# there would run on the host. -I also ignores PYTHON* and user site.
+# user's cwd, normally the workdir, and python3 would otherwise import from
+# it before the stdlib — a json.py the agent left there would run on the
+# host. -I also ignores PYTHON* and the user site.
 sbx_uplink_dns() {
+  local json
   if command -v python3 >/dev/null 2>&1; then
-    python3 -I -c '
-import json, subprocess, sys
-try:
-    data = json.loads(subprocess.run(
-        ["resolvectl", "status", "--json=short"],
-        capture_output=True, text=True, timeout=5).stdout)
-except Exception:
-    sys.exit(1)
-seen = set()
-def emit(a):
-    if a and a not in seen and not a.startswith("127.") and a != "::1":
-        seen.add(a)
-        print(a)
-if data and isinstance(data[0], dict):
-    emit(data[0].get("currentServer", {}).get("addressString"))
-for link in data:
-    if isinstance(link, dict):
-        for s in link.get("servers", []):
-            emit(s.get("addressString"))
-' 2>/dev/null && return 0
+    json="$(timeout 5 resolvectl status --json=short 2>/dev/null)" || true
+    printf '%s' "$json" | python3 -I "$SCRIPT_DIR/lib/uplink-dns.py" 2>/dev/null && return 0
   fi
   # Fallbacks: human-readable resolvectl, then plain /etc/resolv.conf.
   local out
@@ -562,199 +545,23 @@ sbx_url_port() {
 # line (nothing if it does not resolve).
 _sbx_resolve() { getent ahosts "$1" 2>/dev/null | awk '!seen[$1]++ { print $1 }'; }
 
-# sbx_private_addrs NAME — the private addresses (RFC 1918, CGNAT, ULA)
-# NAME resolves to. Smokescreen's IP filter denies those whatever the ACL
-# says, so a model server on an internal name needs them as port-scoped
-# exceptions. Never loopback or link-local: the proxy itself, the host
-# (169.254.1.2, only through its trusted ports) and cloud metadata.
+# sbx_private_addrs NAME — the private addresses NAME resolves to
+# (lib/policy.py, PRIVATE_NETS). Smokescreen's IP filter denies those
+# whatever the ACL says, so a model server on an internal name needs them as
+# port-scoped exceptions.
 sbx_private_addrs() {
-  _sbx_resolve "$1" | python3 -I -c '
-import ipaddress, sys
-nets = [ipaddress.ip_network(n) for n in
-        ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
-for line in sys.stdin:
-    try: ip = ipaddress.ip_address(line.strip())
-    except ValueError: continue
-    if any(ip.version == n.version and ip in n for n in nets): print(ip)'
+  _sbx_resolve "$1" | python3 -I "$SCRIPT_DIR/lib/policy.py" private
 }
 
 # ------------------------------------------------------------ proxy policy
-# Generate Smokescreen's per-session config under $1 (mounted ro at /config
-# in the proxy container):
-#   proxy.yaml — main config (port, ACL path, idle timeout, port-scoped
-#                allow_addresses exceptions)
-#   acl.yaml   — egress ACL (default action + allowed_domains)
-#
-# Semantics:
-#  - allow_missing_role: true — no mTLS in the sandbox, so role "" matches
-#    no service and the ACL's default rule applies to every client.
-#  - open mode (@all) → default action open, and allow_ranges 0.0.0.0/0
-#    + ::/0 lift Smokescreen's IP filter (private/loopback/link-local/
-#    CGNAT/metadata/IPv6-embedded): every address on every port, the host
-#    included. Only the proxy's own addresses stay denied.
-#  - enforce mode → default action enforce with the merged allowlist as
-#    allowed_domains.
-#  - The trusted host (model server base_url port + host ports) is a
-#    port-scoped exception: 169.254.1.2 is the pasta link-local host
-#    address (host.containers.internal) which the IP filter denies by
-#    default, so allow_addresses opens just the listed ports — never
-#    all ports. In enforce mode the hostname also goes into
-#    allowed_domains so the ACL accepts it.
-#
-# Allowlist entries (--net, README «Network»): host, *.wildcard,
-# IP, IP:port, [IPv6]:port. Two semantic differences from proxy.py:
-#  - hostname:port loses its port scoping (the ACL has no port dimension;
-#    the entry grants the host on all ports, subject to the IP filter);
-#  - wildcards *.x match only subdomains of x, not x itself.
+# sbx_write_proxy_policy OUTDIR — Smokescreen's per-session config
+# (proxy.yaml + acl.yaml) in OUTDIR, from the allowlist file $MERGED, the
+# egress mode $OPEN_EGRESS and the trusted host ports $PROXY_TRUSTED. The
+# semantics are in lib/policy.py.
 sbx_write_proxy_policy() {
-  local out="$1"
   command -v python3 >/dev/null 2>&1 \
     || { echo "error: python3 not found; cannot generate the proxy policy." >&2; return 1; }
-  python3 -I - "$MERGED" "$OPEN_EGRESS" "$PROXY_TRUSTED" "$out" "$PROXY_PORT" <<'PY'
-import ipaddress, re, sys
-
-merged, open_mode, trusted_csv, outdir, port = sys.argv[1:6]
-
-def warn(msg):
-    print(f"warn: proxy policy: {msg}", file=sys.stderr)
-
-acl_entries = []
-allow_addresses = []
-allow_ranges = []
-
-def add_acl(entry):
-    if entry not in acl_entries:
-        acl_entries.append(entry)
-
-HOST_RE = re.compile(r'^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$')
-
-def valid_host(h):
-    return bool(HOST_RE.match(h))
-
-# Addresses Smokescreen's IP filter denies unless allow_addresses/
-# allow_ranges let them through. Only for these does an IP:port entry stay
-# port-scoped (the ACL itself has no port dimension).
-HOST_ADDR = ipaddress.ip_address("169.254.1.2")   # pasta: host.containers.internal
-FILTERED_NETS = [ipaddress.ip_network(n) for n in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")]
-
-def ip_filtered(ip):
-    return (ip.is_loopback or ip.is_link_local or ip.is_multicast
-            or ip.is_unspecified
-            or any(ip.version == n.version and ip in n for n in FILTERED_NETS))
-
-for raw in open(merged):
-    line = raw.strip()
-    if not line or line.startswith('#'):
-        continue
-    host, portno = None, None
-    m = re.match(r'^\[(.+)\]:(\d{1,5})$', line)      # [IPv6]:port
-    if m:
-        host, portno = m.group(1), int(m.group(2))
-    elif line.count(':') == 1:
-        host, port_s = line.rsplit(':', 1)
-        portno = int(port_s) if port_s.isdigit() else None
-    else:
-        host = line
-
-    ip = None
-    try:
-        if portno is not None and not (1 <= portno <= 65535):
-            raise ValueError
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        if portno is not None:
-            # host:port — no port dimension for domains in Smokescreen:
-            # keep the host, warn about the scoping difference.
-            if host.startswith('*.'):
-                warn(f"'{line}': wildcards with ports are unsupported — skipped")
-                continue
-            if not valid_host(host):
-                warn(f"'{line}': not a hostname, IP, or [IPv6]:port — skipped")
-                continue
-            warn(f"'{line}': host:port entries grant the host on all ports "
-                 "(Smokescreen ACL has no port dimension)")
-        else:
-            is_wild = host.startswith('*.') and valid_host(host[2:])
-            if not is_wild and not valid_host(host):
-                warn(f"'{line}': not a hostname, wildcard, or IP — skipped")
-                continue
-
-    if ip is not None and ip == HOST_ADDR:
-        warn(f"'{line}': {ip} is the host (host.containers.internal) — skipped; "
-             "the host is reachable only through its trusted ports (--net host:PORT, model port)")
-        continue
-    if ip is not None:
-        # IP literal: needs an ACL entry plus an IP-filter exception
-        # (loopback/link-local/private are denied by default).
-        add_acl(str(ip))
-        if portno is not None:
-            allow_addresses.append(f"{ip}:{portno}")
-            if not ip_filtered(ip):
-                warn(f"'{line}': {ip} is a public address — the port is NOT "
-                     f"enforced; the entry grants {ip} on all ports "
-                     "(Smokescreen ACL has no port dimension)")
-        else:
-            allow_ranges.append(f"{ip}/{'128' if ip.version == 6 else '32'}")
-    elif host is not None:
-        add_acl(host)
-
-# Open mode (@all) is all: every address, private, loopback and link-local
-# (the host) included. allow_ranges is checked before the rest of the IP
-# filter; only the proxy's own addresses stay denied.
-if open_mode == '1':
-    allow_ranges += ["0.0.0.0/0", "::/0"]
-
-# Trusted host: port-scoped exception (model server + host ports).
-for t in (x for x in trusted_csv.split(',') if x.strip()):
-    t = t.strip()
-    name, _, p = t.rpartition(':')
-    if name != 'host.containers.internal' or not p.isdigit() or not (1 <= int(p) <= 65535):
-        warn(f"trusted entry '{t}': expected host.containers.internal:PORT — skipped")
-        continue
-    if f"169.254.1.2:{p}" not in allow_addresses:
-        allow_addresses.append(f"169.254.1.2:{p}")
-    if open_mode != '1':
-        add_acl(name)
-
-def ylist(items, indent):
-    # Quote every item: an unquoted *.glob is a YAML alias indicator and an
-    # unquoted IPv6 literal is ambiguous; validated hosts/IPs never contain
-    # quote characters.
-    return "\n".join(f"{indent}- '{i}'" for i in items)
-
-action = "open" if open_mode == "1" else "enforce"
-acl = (
-    "version: v1\n"
-    "services: []\n"
-    "default:\n"
-    "  name: default\n"
-    "  project: harrbjorn\n"
-    f"  action: {action}\n"
-)
-if acl_entries:
-    acl += "  allowed_domains:\n" + ylist(acl_entries, "    ") + "\n"
-with open(f"{outdir}/acl.yaml", "w") as f:
-    f.write(acl)
-
-cfg = (
-    "ip: 0.0.0.0\n"
-    f"port: {port}\n"
-    "allow_missing_role: true\n"
-    "acl_file: /config/acl.yaml\n"
-    # The IdleTimeout default is unset (0); a 10m cap on idle connections
-    # mirrors the old proxy.py (CONNECT_IDLE_SECONDS=600) without cutting
-    # streaming model responses mid-body (idle = no bytes in either
-    # direction).
-    "idle_timeout: 10m\n"
-)
-if allow_addresses:
-    cfg += "allow_addresses:\n" + ylist(allow_addresses, "  ") + "\n"
-if allow_ranges:
-    cfg += "allow_ranges:\n" + ylist(allow_ranges, "  ") + "\n"
-with open(f"{outdir}/proxy.yaml", "w") as f:
-    f.write(cfg)
-PY
+  python3 -I "$SCRIPT_DIR/lib/policy.py" write "$1" "$MERGED" "$OPEN_EGRESS" "$PROXY_TRUSTED" "$PROXY_PORT"
 }
 
 # ------------------------------------------------------------ probes
