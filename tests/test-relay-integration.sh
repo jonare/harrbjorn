@@ -70,9 +70,9 @@ cleanup() {
 trap cleanup EXIT
 
 sbx_wait_tcp() { # runtime net ip port... — HTTP readiness via curl (see header)
-  local net="$2" ip="$3" p; shift 3
+  local runtime="$1" net="$2" ip="$3" p; shift 3
   for p in "$@"; do
-    $PODMAN run --rm --network "$net" --entrypoint sh "$CLIENT" -c '
+    $PODMAN run --rm --runtime "$runtime" --network "$net" --entrypoint sh "$CLIENT" -c '
       for _ in $(seq 1 60); do
         curl -s -o /dev/null --max-time 2 "http://$1:$2/" && exit 0; sleep 0.5
       done; exit 1' _ "$ip" "$p" || return 1

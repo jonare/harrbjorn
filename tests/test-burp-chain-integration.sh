@@ -29,8 +29,8 @@
 #  5. the canary check: chained Burp is accepted, direct Burp is refused
 #     (both modes)
 #
-# Runtime: Smokescreen under SBX_RUNTIME (default krun) as in production;
-# origin (the target, outside the sandbox) under crun.
+# Runtime: SBX_RUNTIME (default krun) as in production, for Smokescreen and
+# origin (the target, outside the sandbox) alike.
 # Requires: podman, curl and python3 on the host, harrbjorn/sbx-proxy:latest,
 # harrbjorn/code:latest (origin).
 # Run: bash tests/test-burp-chain-integration.sh
@@ -65,7 +65,7 @@ trap cleanup EXIT
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 # ---- origin (the target) on the podman network ------------------------------
-$PODMAN run -d --name "$ORIGIN" --runtime crun --network podman \
+$PODMAN run -d --name "$ORIGIN" "${RUNTIME_ARGS[@]}" --network podman \
   -v "$T_REPO/tests/origin.py:/origin.py:ro,z" --read-only --cap-drop ALL \
   --entrypoint python3 harrbjorn/code:latest /origin.py 8080 >/dev/null || die "origin did not start"
 O_IP="$($PODMAN inspect -f '{{(index .NetworkSettings.Networks "podman").IPAddress}}' "$ORIGIN")"
