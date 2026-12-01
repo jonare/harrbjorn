@@ -90,6 +90,7 @@ assert_no_match "report: plain file not flagged"  '! notes\.txt' "$rep"
 assert_match    "report: stat"                    'notes\.txt' "$rep"
 assert_no_match "report: no raw escape characters" $'\e' "$rep"
 assert_match    "report: the escape name flagged visibly" '! \.vscode/x\?\[1A\?\[2K\.json' "$rep"
+assert_match    "report: read command, control characters shown" "read: +less -\+R $P" "$rep"
 assert_match    "report: apply command"           "git -C /some/workdir apply $P" "$rep"
 
 t_summary

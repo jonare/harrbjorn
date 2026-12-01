@@ -542,7 +542,7 @@ FAKE_PODMAN_PATCH="$T_TMP/fake.patch" run_main true
 assert_eq     "overlay: exit 0"                    0 "$MAIN_RC"
 assert_match  "overlay: report"                    '>> overlay: the workdir was not touched' "$MAIN_ERR"
 assert_match  "overlay: sensitive file flagged"    '! \.envrc' "$MAIN_ERR"
-assert_match  "overlay: patch saved alongside"     "patch: +$OVL\.patch" "$MAIN_ERR"
+assert_match  "overlay: patch saved alongside"     "read: +less -\+R $OVL\.patch" "$MAIN_ERR"
 if compgen -G "$HR/.sandbox/overlay/code-*.patch" >/dev/null; then ok "overlay: the patch file exists"; else bad "overlay: the patch file exists" "missing"; fi
 assert_call   "overlay: upperdir removed through podman unshare" unshare rm -rf "$OVL"
 rm -rf "$HR/.sandbox/overlay"
