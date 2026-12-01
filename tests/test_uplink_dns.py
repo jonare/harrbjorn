@@ -31,6 +31,19 @@ class UplinkDns(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout, "192.0.2.53\n192.0.2.54\n192.0.2.55\n")
 
+    def test_default_route_link_before_split_dns_link(self):
+        # A LAN link (no default route) listed before the VPN link that
+        # carries the default route: the LAN server answers NXDOMAIN for
+        # internal names and a resolver that stops there never asks the VPN.
+        data = [{"scopes": []},
+                {"ifname": "wlan0", "defaultRoute": False,
+                 "currentServer": server("192.0.2.1"), "servers": [server("192.0.2.1")]},
+                {"ifname": "vpn0", "defaultRoute": True,
+                 "currentServer": server("198.51.100.11"),
+                 "servers": [server("198.51.100.10"), server("198.51.100.11")]}]
+        self.assertEqual(run(json.dumps(data)).stdout,
+                         "198.51.100.11\n198.51.100.10\n192.0.2.1\n")
+
     def test_loopback_stubs_dropped(self):
         data = [{"currentServer": server("127.0.0.53"),
                  "servers": [server("::1"), server("2001:db8::53")]}]
