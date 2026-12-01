@@ -72,6 +72,16 @@ sbx_mount_args() {
 # review aid, not a guarantee.
 SBX_OVERLAY_SENSITIVE_RE='(^|/)(\.envrc|\.env|[Mm]akefile|GNUmakefile|[Jj]ustfile|package\.json|\.npmrc|\.yarnrc(\.yml)?|setup\.py|conftest\.py|pyproject\.toml|\.pre-commit-config\.yaml|\.gitattributes|\.gitmodules|gradlew|mvnw|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|pom\.xml|build\.rs|\.?mise\.toml|\.tool-versions|CLAUDE\.md|AGENTS\.md|\.gitlab-ci\.yml)$|(^|/)(\.vscode|\.idea|\.claude|\.pi|\.github|\.husky|\.devcontainer|\.cargo|\.mvn|\.direnv)/'
 
+# sbx_visible STR — STR with control characters shown as '?': C0, DEL and
+# C1 (U+0080–U+009F, which a UTF-8 terminal obeys too). Byte-wise, so the
+# host's locale does not matter. For agent-chosen names on the terminal.
+sbx_visible() {
+  local LC_ALL=C s="$1"
+  s="${s//[$'\x01'-$'\x1f'$'\x7f']/?}"
+  s="${s//$'\xc2'[$'\x80'-$'\x9f']/?}"
+  printf '%s' "$s"
+}
+
 # sbx_overlay_report PATCH WORKDIR — host-side summary of an overlay
 # patch: diffstat, paths to review before applying (sensitive names,
 # executables, symlinks) and the apply command. Only parses the patch,
@@ -81,21 +91,24 @@ SBX_OVERLAY_SENSITIVE_RE='(^|/)(\.envrc|\.env|[Mm]akefile|GNUmakefile|[Jj]ustfil
 sbx_overlay_report() {
   local patch="$1" wd="$2" rec line p flagged=()
   # Paths are agent-chosen: control characters (terminal escapes that could
-  # hide a flagged line) are shown as '?'.
+  # hide a flagged line) are shown as '?' (sbx_visible), also in git's stat,
+  # which prints them raw with core.quotePath=false.
   while IFS= read -r -d '' rec; do
     p="${rec#*$'\t'*$'\t'}"
-    [[ "$p" =~ $SBX_OVERLAY_SENSITIVE_RE ]] && flagged+=("${p//[[:cntrl:]]/?}")
+    [[ "$p" =~ $SBX_OVERLAY_SENSITIVE_RE ]] && flagged+=("$(sbx_visible "$p")")
   done < <(git -C / apply --numstat -z "$patch")
   while IFS= read -r line; do
     if [[ "$line" =~ ^\ (create\ mode|mode\ change\ [0-7]+\ =\>)\ (100755|120000)\ (.*)$ ]]; then
-      p="${BASH_REMATCH[3]//[[:cntrl:]]/?}"
+      p="$(sbx_visible "${BASH_REMATCH[3]}")"
       if [[ "${BASH_REMATCH[2]}" == 100755 ]]; then flagged+=("$p (executable)")
       else flagged+=("$p (symlink)"); fi
     fi
   done < <(git -C / apply --summary "$patch")
   echo ">> overlay: the workdir was not touched; the agent's changes are a patch"
   echo "   (files ignored by .gitignore and nested repositories are not included):"
-  git -C / apply --stat "$patch" | sed 's/^/   /'
+  while IFS= read -r line; do
+    printf '   %s\n' "$(sbx_visible "$line")"
+  done < <(git -C / apply --stat "$patch")
   if (( ${#flagged[@]} )); then
     echo "   review before applying — the host runs or follows these:"
     printf '     ! %s\n' "${flagged[@]}"
@@ -141,7 +154,8 @@ sbx_overlay_finish() {
 # sbx_out_finish DIR — after a --work ro/none session: remove DIR (the
 # session's /out) when the agent wrote nothing there, else say where it is
 # and list what is in it. Names are agent-chosen: control characters
-# (terminal escapes) are shown as '?'. find does not follow links.
+# (terminal escapes) are shown as '?' (sbx_visible). find does not follow
+# links.
 sbx_out_finish() {
   local dir="$1" p n=0
   if rmdir -- "$dir" 2>/dev/null; then
@@ -150,7 +164,7 @@ sbx_out_finish() {
   fi
   printf '>> out: the agent'"'"'s /out is kept at %q:\n' "$dir" >&2
   while IFS= read -r -d '' p; do
-    if (( n++ < 20 )); then printf '     %s\n' "${p//[[:cntrl:]]/?}" >&2; fi
+    if (( n++ < 20 )); then printf '     %s\n' "$(sbx_visible "$p")" >&2; fi
   done < <(find "$dir" -mindepth 1 -printf '%P\0' 2>/dev/null | sort -z)
   if (( n > 20 )); then echo "     … ($((n - 20)) more)" >&2; fi
   return 0

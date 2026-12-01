@@ -90,7 +90,7 @@ sbx_cleanup() {
   # debugging — captured while the proxy container still exists.
   if [[ -n "$PROXY_NAME" && -n "$SESSION_LOG" ]]; then
     mkdir -p "$(dirname "$SESSION_LOG")" 2>/dev/null || true
-    $PODMAN logs "$PROXY_NAME" >"$SESSION_LOG" 2>&1 || true
+    sbx_save_proxy_log "$PROXY_NAME" "$SESSION_LOG"
   fi
 
   for c in "$PROXY_NAME" "$RELAY_NAME"; do
@@ -103,6 +103,19 @@ sbx_cleanup() {
     echo "warn: overlay: the session ended before the patch was built; the agent's changes are in $OVL_PENDING/up (remove with: podman unshare rm -rf $OVL_PENDING)" >&2
   fi
   rm -rf "$POLICY_DIR"
+}
+
+# sbx_save_proxy_log CONTAINER FILE — the proxy's audit log (podman logs)
+# saved as FILE. The host names in it are agent-chosen, so control
+# characters (C0 except tab and newline, DEL, C1) are written as \u00XX:
+# valid inside a JSON string, and nothing that reads the file gets them raw.
+sbx_save_proxy_log() {
+  $PODMAN logs "$1" 2>&1 | python3 -I -c '
+import re, sys
+sys.stdout.buffer.write(re.sub(rb"[\x00-\x08\x0b-\x1f\x7f]|\xc2[\x80-\x9f]",
+                               lambda m: b"\\u%04x" % m.group()[-1],
+                               sys.stdin.buffer.read()))
+' >"$2" || true
 }
 
 # Session resource names: sbx-<usecase>-<ts>-<pid> (sandbox), ...-proxy,
@@ -127,7 +140,7 @@ sbx_reap_orphans() {
       log="${c#sbx-}"; log="$STATE_DIR/logs/${log%-proxy}.jsonl"
       if [[ ! -e "$log" ]]; then
         mkdir -p "$STATE_DIR/logs" 2>/dev/null || true
-        $PODMAN logs "$c" >"$log" 2>&1 || true
+        sbx_save_proxy_log "$c" "$log"
       fi
     fi
     echo ">> cleanup: removing orphan container $c"

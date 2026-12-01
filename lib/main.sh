@@ -39,6 +39,7 @@ sbx_main() {
   sbx_prepare_home
   sbx_sandbox_args
   sbx_run_sandbox || rc=$?
+  sbx_term_restore
   sbx_finish "$rc"
 }
 
@@ -542,13 +543,31 @@ sbx_run_sandbox() {
   )
 }
 
-# sbx_finish RC — after the sandbox: how to resume the session, the
-# overlay's patch (sbx_overlay_finish) or what the agent left in /out
-# (sbx_out_finish). Reads SESSION_ID, WORK, RUNTIME, OVL_DIR, WORKDIR_ABS, S
-# and OUT_DIR. Returns RC, the sandbox's exit status, or 1 when the agent
-# succeeded but its patch could not be built.
+# sbx_term_restore — right after the sandbox, before harrbjorn writes
+# again. With -t the sandbox's output went straight to the terminal, and the
+# state it left there (hidden or same-colour text, a scroll region, the
+# alternate screen, charsets, mouse and keyboard modes) would apply to
+# everything after it. Undone with a soft reset (DECSTR), after leaving the
+# alternate screen (saving the cursor first, so this is a no-op on the
+# normal screen), plus the container context VTE terminals keep for new
+# tabs (OSC 777). Input still queued for the terminal (e.g. late replies to
+# terminal queries) is dropped, so the shell never reads it as keystrokes.
+# Only on a terminal; python3 is already required (lib/policy.py).
+sbx_term_restore() {
+  if [[ -t 1 ]]; then printf '\e7\e[?1049l\e[!p\e]777;container;pop;;\a'; fi
+  if [[ -t 0 ]]; then
+    python3 -I -c 'import termios; termios.tcflush(0, termios.TCIFLUSH)' 2>/dev/null || true
+  fi
+}
+
+# sbx_finish RC — after the sandbox: where its output ends, how to resume
+# the session, the overlay's patch (sbx_overlay_finish) or what the agent
+# left in /out (sbx_out_finish). Reads SESSION_ID, WORK, RUNTIME, OVL_DIR,
+# WORKDIR_ABS, S and OUT_DIR. Returns RC, the sandbox's exit status, or 1
+# when the agent succeeded but its patch could not be built.
 sbx_finish() {
   local rc="$1"
+  echo ">> sandbox exited (status $rc)" >&2
   echo ">> session $SESSION_ID kept: resume with --resume (most recent) or --resume=$SESSION_ID" >&2
   if [[ "$WORK" == overlay ]]; then
     sbx_overlay_finish "$RUNTIME" "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \

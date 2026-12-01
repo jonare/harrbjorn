@@ -133,9 +133,14 @@ they are listed as IPs, tunnels HTTPS without decrypting it, and logs
 every decision:
 
 ```bash
-podman logs -f sbx-<session>-proxy       # during the session; the name is printed at startup
-jq . .sandbox/logs/<session>.jsonl       # afterwards
+# during the session; the name is printed at startup
+podman logs -f sbx-<session>-proxy 2>&1 | jq -aR 'fromjson? // .'
+# afterwards
+jq -aR 'fromjson? // .' .sandbox/logs/<session>.jsonl
 ```
+
+The host names in the log come from the agent. `jq -a` keeps control
+characters in them escaped, so they do not reach your terminal.
 
 ## Workdir (`--work`)
 
@@ -154,8 +159,14 @@ agent config, executables, symlinks). The list is an aid, not a
 guarantee. Read the patch before applying it:
 
 ```bash
+less -+R .sandbox/overlay/<session>.patch
 git -C <workdir> apply .sandbox/overlay/<session>.patch
 ```
+
+`-+R` shows control characters instead of passing them to the terminal.
+With `less -R`, which is git's pager and the default from less 712, the
+agent can hide lines. For the same reason, look at the applied changes
+with `git diff | cat -v` rather than `git diff`.
 
 The host does not see the changes while the session runs. Files excluded
 by `.gitignore`, nested repositories and the agent's commits are not part
@@ -268,9 +279,15 @@ harrbjorn does **not** protect against:
 - **Incomplete upstream rules in Burp (`-p`).** Hosts the rule does not
   cover are reached by Burp directly, including the host's loopback and
   LAN.
-- **The terminal.** In interactive sessions, output goes straight to your
-  terminal, and escape sequences (e.g. OSC 52 to the clipboard) are a way
-  out. Read patches and logs with `less`, not `cat`.
+- **The terminal.** In interactive sessions, the agent's output goes
+  straight to your terminal, where escape sequences are a way out. Some
+  terminals let programs set or read the clipboard (OSC 52); turn that off
+  where your terminal has a setting for it. Ptyxis opens new tabs in a
+  container a program names; set the profile's *Preserve Container* to
+  *Never*. When the sandbox exits, harrbjorn resets the terminal and drops
+  queued input, and it shows agent-chosen file names with control
+  characters as `?`. Read patches with `less -+R` and logs with `jq -a`,
+  as shown above.
 - **The proxy and the relay.** If they are compromised, the agent has a
   way out. They are also attached to Podman's default network, where other
   containers can reach them.
