@@ -41,6 +41,20 @@ if [[ -n "$logs_at" && -n "$rm_at" ]] && (( logs_at < rm_at )); then ok "logs be
 assert_eq "an existing log is not overwritten" "existing" "$(cat "$STATE_DIR/logs/code-5-6.jsonl")"
 if [[ -e "$STATE_DIR/logs/pentest-3-4.jsonl" ]]; then bad "no log for a sandbox container" "created"; else ok "no log for a sandbox container"; fi
 
+# The saved log keeps control characters escaped as \u00XX (C0, DEL, C1),
+# so nothing reading the file (cat, grep, a terminal) gets them raw. A JSON
+# line keeps its value.
+printf '{"requested_host":"a\xc2\x9bb\x7fc"}\nnot json \x1b[1m\r\n' > "$T_TMP/raw.log"
+rm -f "$STATE_DIR/logs/code-1-2.jsonl"
+FAKE_PODMAN_LOGS="$T_TMP/raw.log" FAKE_PODMAN_PS="sbx-code-1-2-proxy" reap
+saved="$STATE_DIR/logs/code-1-2.jsonl"
+if LC_ALL=C grep -q $'\xc2\x9b\|\x7f\|\x1b\|\r' "$saved" 2>/dev/null; then
+  bad "saved log: no raw control characters" "$(od -c "$saved" | head -3)"
+else ok "saved log: no raw control characters"; fi
+assert_eq "saved log: the JSON value is unchanged" True \
+  "$(python3 -I -c 'import json, sys; print(json.loads(open(sys.argv[1]).readline())["requested_host"] == "a\u009bb\u007fc")' "$saved" 2>&1)"
+assert_match "saved log: other lines escaped too" 'not json \\u001b\[1m\\u000d' "$(sed -n 2p "$saved")"
+
 FAKE_PODMAN_RUNNING=true FAKE_PODMAN_PS="sbx-code-7-8-proxy" reap
 assert_no_call "a running container is untouched" rm -f sbx-code-7-8-proxy
 

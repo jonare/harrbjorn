@@ -605,6 +605,16 @@ FAKE_PODMAN_SANDBOX_RC=4 run_main --work rw true
 assert_eq     "no overlay: the exit status is kept" 4 "$MAIN_RC"
 assert_fails  "no overlay: no helper"              helper_run H
 
+# ------------------------------------------------- audit log saved escaped
+# At session end the proxy's log is saved with control characters escaped
+# (\u00XX), as the reaper does (tests/test-reaper.sh).
+printf '{"requested_host":"a\xc2\x9bb"}\n' > "$T_TMP/raw.log"
+rm -rf "$HR/.sandbox/logs"
+FAKE_PODMAN_LOGS="$T_TMP/raw.log" run_main true
+saved="$(ls "$HR"/.sandbox/logs/code-*.jsonl 2>/dev/null | head -1)"
+assert_match  "audit log: saved at session end"     'code-[0-9]+-[0-9]+\.jsonl$' "$saved"
+assert_eq     "audit log: C1 escaped"               '{"requested_host":"a\u009bb"}' "$(cat "$saved" 2>/dev/null)"
+
 # ------------------------------------------------------ after the sandbox
 # The terminal is restored right after the sandbox, before harrbjorn writes
 # anything else; then a line marks where the sandbox's output ends.
