@@ -188,6 +188,19 @@ assert_ne    "workdir \$HOME: refused"                   0 "$RC"
 assert_match "workdir \$HOME: says why"                  'refusing workdir' "$ERR"
 assert_no_match "workdir \$HOME: no proxy started"       '>> proxy' "$OUT"
 
+# ---- agent tools (tests/test-image-tools.sh) -----------------------------------------------
+# In both images: pentest builds FROM code, but a stale pentest image would
+# miss what was added to code since.
+TOOLS="git curl jq python3 node npm rg fd fdfind ps pgrep pkill tree xxd tmux strace"
+TOOLS_PROBE='for t; do command -v "$t" >/dev/null && echo "tool-$t=yes"; done'
+for uc in code security; do
+  hb "$uc" --work none sh -c "$TOOLS_PROBE" sh $TOOLS
+  assert_eq    "$uc: tools probe exit 0"                 0 "$RC"
+  for t in $TOOLS; do
+    assert_eq  "$uc: $t on PATH"                         yes "$(val "tool-$t")"
+  done
+done
+
 # ---- security usecase ---------------------------------------------------------------------
 hb security --work none sh -c 'command -v nmap >/dev/null && echo nmap=yes'
 assert_eq    "security: exit 0"                          0 "$RC"
