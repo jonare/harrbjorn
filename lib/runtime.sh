@@ -48,6 +48,18 @@ sbx_nofile_limit() {
   if [[ "$1" == unlimited ]] || (( $1 > 65536 )); then echo 65536; else echo "$1"; fi
 }
 
+# sbx_nofile_args RUNTIME NOFILE — the `podman run` arguments for the
+# nofile limit NOFILE under RUNTIME, NUL-separated. --ulimit sets the
+# container process; under krun that is the VMM on the host (with its
+# virtio-fs fds) only: krun drops the OCI rlimits on the way into the
+# guest, whose processes would start with the kernel default 1024/4096
+# (EMFILE in node). libkrun's guest init sets them from KRUN_RLIMITS
+# (RESOURCE=CUR:MAX, 7 = RLIMIT_NOFILE).
+sbx_nofile_args() {
+  printf '%s\0' --ulimit "nofile=$2:$2"
+  if [[ "$1" == krun ]]; then printf '%s\0' -e "KRUN_RLIMITS=7=$2:$2"; fi
+}
+
 # ---------------------------------------------------------------- images
 image_exists() { $PODMAN image inspect "$1" >/dev/null 2>&1; }
 

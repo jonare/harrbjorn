@@ -487,13 +487,14 @@ sbx_prepare_home() {
 # sbx_sandbox_args — the sandbox's `podman run` arguments, without side
 # effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
 # EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, AGENT_HOME,
-# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, NOFILE and CMD. Sets
-# SANDBOX_ARGS.
+# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, RUNTIME, NOFILE and CMD.
+# Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
-  local t=-i rec mounts=() proxy_env=() model_env=()
+  local t=-i rec mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
   [[ -t 0 && -t 1 ]] && t=-it
   _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR")
+  _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$NOFILE")
   if [[ -n "$EXT_PROXY" ]]; then
     _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
   else
@@ -524,7 +525,7 @@ sbx_sandbox_args() {
     --tmpfs /var/tmp:size=256m,mode=1777
     --cap-drop ALL --security-opt no-new-privileges:true
     --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS"
-    --ulimit "nofile=$NOFILE:$NOFILE"
+    "${limits[@]}"
     "$SBX_IMAGE" "${CMD[@]}"
   )
 }

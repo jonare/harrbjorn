@@ -27,6 +27,18 @@ assert_eq "nofile: a lower hard limit is used"    16384 "$(bash -c 'source "$1/l
 sandbox_run SR; proxy_run P
 assert_opt "nofile: sandbox within the host's limit" SR --ulimit 'nofile=2048:2048'
 assert_opt "nofile: proxy within the host's limit"   P  --ulimit 'nofile=2048:2048'
+assert_no_opt "nofile/crun: no KRUN_RLIMITS (sandbox)" SR -e 'KRUN_RLIMITS=.*'
+assert_no_opt "nofile/crun: no KRUN_RLIMITS (proxy)"   P  -e 'KRUN_RLIMITS=.*'
+# krun drops the OCI rlimits on the way into the guest: --ulimit only sets
+# the VMM process on the host, and the guest's processes would start with
+# the kernel default 1024/4096 (EMFILE in node). libkrun's guest init sets
+# them from KRUN_RLIMITS (7 = RLIMIT_NOFILE).
+( ulimit -Sn 2048 && ulimit -Hn 2048 && MAIN_RUNTIME=krun run_main true )
+sandbox_run SR; proxy_run P
+assert_opt "nofile/krun: sandbox guest limit"       SR -e 'KRUN_RLIMITS=7=2048:2048'
+assert_opt "nofile/krun: proxy guest limit"         P  -e 'KRUN_RLIMITS=7=2048:2048'
+assert_opt "nofile/krun: sandbox VMM limit kept"    SR --ulimit 'nofile=2048:2048'
+assert_opt "nofile/krun: proxy VMM limit kept"      P  --ulimit 'nofile=2048:2048'
 
 # Without a model (SBX_MODEL_BASE_URL) the sandbox still starts (bash, pi
 # against a provider the agent logs in to itself): only a warning, and no

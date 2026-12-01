@@ -52,7 +52,8 @@ sbx_write_proxy_policy() {
 # address it dials; the external proxy's own lookups do not matter.
 sbx_start_proxy() {
   local s="$1" runtime="$2" nofile="$3" open="$4" upstream="${5:-}"
-  local dns ns tag="" ip ready=0 _
+  local dns ns tag="" ip ready=0 _ limits=()
+  _sbx_read0 limits < <(sbx_nofile_args "$runtime" "$nofile")
   # resolv.conf (RESOLV_CONF) is bind-mounted, not left to the networks: a
   # multi-homed container's resolv.conf comes from the internal net, whose
   # nameserver (aardvark) answers NXDOMAIN for every external name — and
@@ -86,7 +87,7 @@ sbx_start_proxy() {
     --read-only --tmpfs /tmp \
     --cap-drop ALL --security-opt no-new-privileges \
     --user 65534:65534 \
-    --memory 256m --pids-limit 128 --ulimit "nofile=$nofile:$nofile" \
+    --memory 256m --pids-limit 128 "${limits[@]}" \
     harrbjorn/sbx-proxy:latest \
     --config-file /config/proxy.yaml >/dev/null; then
     if [[ -n "$upstream" ]]; then

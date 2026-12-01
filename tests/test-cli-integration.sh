@@ -111,6 +111,14 @@ assert_eq    "net @all: the host without host:PORT"      200 "$(val host)"
 assert_eq    "net @all: public name allowed"             allow "$(decision example.com)"
 assert_match "net @all: warns"                           'warn: open egress' "$ERR"
 
+# ---- limits: open files -----------------------------------------------------------
+# The agent's process gets the nofile limit (65536, capped at the host's
+# hard limit) — inside the krun guest too, not the kernel default 1024/4096.
+want="$(ulimit -Hn)"; [[ "$want" == unlimited ]] || (( want > 65536 )) && want=65536
+hb code --work none sh -c 'echo "nofile=$(ulimit -Sn):$(ulimit -Hn)"'
+assert_eq    "nofile: exit 0"                            0 "$RC"
+assert_eq    "nofile: the agent's limit"                 "$want:$want" "$(val nofile)"
+
 # ---- workdir: overlay (default) --------------------------------------------------
 mkdir -p "$WD/.git"; echo ref > "$WD/.git/HEAD"; echo old > "$WD/f.txt"
 before="$(tree "$WD")"

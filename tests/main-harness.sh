@@ -6,7 +6,9 @@
 #   home/   fake $HOME;  home/proj = default workdir
 #   bin/    fake podman, crun and resolvectl first in PATH
 # and provides run_main ARGS... which runs sbx_main (code usecase, crun,
-# fake podman; the caller's env passes through) in a subshell. Exit status
+# fake podman; the caller's env passes through) in a subshell. With
+# MAIN_RUNTIME=krun (or runsc) it runs under that runtime instead, with the
+# runtime check (sbx_check_runtime: binary, /dev/kvm) skipped. Exit status
 # in $MAIN_RC, stderr in $MAIN_ERR, stdout in $MAIN_OUT. The podman calls
 # are logged to $PLOG (tests/fake-podman), read with the helpers of
 # tests/podman-log.sh. Name lookups (_sbx_resolve) never hit DNS: they
@@ -36,10 +38,11 @@ run_main() {
   MAIN_ERR="$(
     cd "$HH/proj" &&
     HOME="$HH" PATH="$HB:$PATH" PODMAN="$HB/podman" FAKE_PODMAN_LOG="$PLOG" \
-    SBX_RUNTIME=crun SBX_USECASE=code SBX_IMAGE=harrbjorn/code:latest \
+    SBX_RUNTIME="${MAIN_RUNTIME:-crun}" SBX_USECASE=code SBX_IMAGE=harrbjorn/code:latest \
     SBX_CONTEXT=code \
     bash -c '
       source "$1/lib/sandbox.sh"
+      [[ "$SBX_RUNTIME" == crun ]] || sbx_check_runtime() { :; }
       sbx_usage() { exit "${1:-0}"; }
       sbx_tcp_probe() { return "${FAKE_TCP_PROBE_RC:-0}"; }
       sbx_http_probe() { return 0; }
