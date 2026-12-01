@@ -153,10 +153,10 @@ characters in them escaped, so they do not reach your terminal.
 | `rw+git` | writable, including `.git` | directly in the workdir |
 
 With `overlay`, a git patch is built after the session. harrbjorn prints
-the diffstat, the command to apply the patch, and the files in it that the
-host may end up running (`.envrc`, `Makefile`, `package.json`, IDE, CI and
-agent config, executables, symlinks). The list is an aid, not a
-guarantee. Read the patch before applying it:
+the diffstat, the commands to read and apply the patch, and the files in
+it that the host may end up running (`.envrc`, `Makefile`,
+`package.json`, IDE, CI and agent config, executables, symlinks). The
+list is an aid, not a guarantee. Read the patch before applying it:
 
 ```bash
 less -+R .sandbox/overlay/<session>.patch

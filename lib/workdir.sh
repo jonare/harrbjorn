@@ -84,10 +84,10 @@ sbx_visible() {
 
 # sbx_overlay_report PATCH WORKDIR — host-side summary of an overlay
 # patch: diffstat, paths to review before applying (sensitive names,
-# executables, symlinks) and the apply command. Only parses the patch,
-# and from / (PATCH must be absolute): run from the workdir, git would load
-# its repo config, which the agent may control (see --work rw), and with a
-# TTY on stdout start its pager.
+# executables, symlinks) and the commands to read and apply it. Only
+# parses the patch, and from / (PATCH must be absolute): run from the
+# workdir, git would load its repo config, which the agent may control
+# (see --work rw), and with a TTY on stdout start its pager.
 sbx_overlay_report() {
   local patch="$1" wd="$2" rec line p flagged=()
   # Paths are agent-chosen: control characters (terminal escapes that could
@@ -113,7 +113,9 @@ sbx_overlay_report() {
     echo "   review before applying — the host runs or follows these:"
     printf '     ! %s\n' "${flagged[@]}"
   fi
-  printf '   patch:   %q\n' "$patch"
+  # -+R: control characters as ^X. less -R, the default from less 712, would
+  # pass the agent's escape sequences to the terminal, and they can hide lines.
+  printf '   read:    less -+R %q\n' "$patch"
   printf '   apply:   git -C %q apply %q\n' "$wd" "$patch"
 }
 
