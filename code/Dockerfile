@@ -12,14 +12,14 @@ FROM node:22-bookworm-slim@sha256:efd0ab5780c2d9ab1f0f869571a00d5edb17793bff4cce
 # Without the secret the mount is empty and the steps run unchanged.
 # The rootfs is read-only at runtime and the agent has no root, so what
 # agents reach for in bash is installed here (tests/test-image-tools.sh).
-# Debian names fd fdfind; the model types fd, hence the link.
+# Debian names fd fdfind; the model types fd, hence the link. No ssh: it
+# ignores HTTP_PROXY and the sandbox has no other way out (git uses HTTPS).
 RUN --mount=type=secret,id=sbx_ca \
     apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         git \
-        openssh-client \
         build-essential \
         make \
         g++ \
