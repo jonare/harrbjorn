@@ -4,14 +4,22 @@
 # pi uses rg and fd from PATH (fd also as Debian's fdfind) and otherwise
 # downloads them from GitHub releases on first use. With them in the image
 # the session need not open GitHub for that (without --net only the model
-# is reachable).
+# is reachable). The rest are what agents reach for in bash: the rootfs is
+# read-only and the agent runs without root, so it cannot apt-get them
+# during a session. Debian names fd fdfind; the model types fd, so the image
+# links it. ssh is left out: it ignores HTTP_PROXY and the sandbox has no
+# other way out, so it would only offer the agent a dead end.
+# tests/test-cli-integration.sh checks the built images' PATH.
 # Run: bash tests/test-image-tools.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-apt="$(sed -n '/apt-get install/,/rm -rf \/var\/lib\/apt\/lists/p' "$T_REPO/code/Dockerfile")"
-for pkg in ripgrep fd-find; do
+dockerfile="$(<"$T_REPO/code/Dockerfile")"
+apt="$(sed -n '/apt-get install/,/rm -rf \/var\/lib\/apt\/lists/p' <<< "$dockerfile")"
+for pkg in ripgrep fd-find jq procps tree xxd tmux strace; do
   assert_match "code/Dockerfile installs $pkg" "(^|[[:space:]])$pkg([[:space:]]|\\\\|$)" "$apt"
 done
+assert_match "code/Dockerfile links fd to fdfind" 'ln -s /usr/bin/fdfind /usr/local/bin/fd([[:space:]]|\\|$)' "$dockerfile"
+assert_no_match "code/Dockerfile does not install openssh-client" "(^|[[:space:]])openssh-client([[:space:]]|\\\\|$)" "$apt"
 
 t_summary

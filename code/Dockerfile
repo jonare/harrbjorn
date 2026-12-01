@@ -10,13 +10,16 @@ FROM node:22-bookworm-slim@sha256:efd0ab5780c2d9ab1f0f869571a00d5edb17793bff4cce
 # inspecting middlebox) arrive as the build secret sbx_ca: the HTTPS steps
 # below trust it for their fetches only; it is never written to a layer.
 # Without the secret the mount is empty and the steps run unchanged.
+# The rootfs is read-only at runtime and the agent has no root, so what
+# agents reach for in bash is installed here (tests/test-image-tools.sh).
+# Debian names fd fdfind; the model types fd, hence the link. No ssh: it
+# ignores HTTP_PROXY and the sandbox has no other way out (git uses HTTPS).
 RUN --mount=type=secret,id=sbx_ca \
     apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         git \
-        openssh-client \
         build-essential \
         make \
         g++ \
@@ -28,6 +31,12 @@ RUN --mount=type=secret,id=sbx_ca \
         openssl \
         ripgrep \
         fd-find \
+        jq \
+        procps \
+        tree \
+        xxd \
+        tmux \
+        strace \
         file \
         vim \
         less \
@@ -36,6 +45,7 @@ RUN --mount=type=secret,id=sbx_ca \
         zip \
         locales \
  && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && if [ -s /run/secrets/sbx_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/sbx_ca; fi \
  && npm install -g @anthropic-ai/claude-code@2.1.296 \
  && npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.3.0

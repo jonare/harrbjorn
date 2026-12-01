@@ -16,7 +16,7 @@ for the session. No sudo, no daemon.
 
 | Use case | Image | Tools |
 |---|---|---|
-| `code` | `harrbjorn/code` | node, python3, git, build-essential, claude, pi |
+| `code` | `harrbjorn/code` | node, python3, git, build-essential, rg, fd, jq, tmux, strace, claude, pi |
 | `security` | `harrbjorn/pentest` | same as `code`, plus nmap, sqlmap, hydra, ffuf, whatweb |
 
 ## Setup
