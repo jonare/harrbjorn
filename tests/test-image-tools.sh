@@ -22,4 +22,20 @@ done
 assert_match "code/Dockerfile links fd to fdfind" 'ln -s /usr/bin/fdfind /usr/local/bin/fd([[:space:]]|\\|$)' "$dockerfile"
 assert_no_match "code/Dockerfile does not install openssh-client" "(^|[[:space:]])openssh-client([[:space:]]|\\\\|$)" "$apt"
 
+# A headless browser for pages whose content JS builds (SPAs): Playwright
+# with its own Chromium headless shell. The browser is baked at build time
+# to a fixed path outside HOME (the rootfs is read-only, HOME is a bind
+# mount), and NODE_PATH lets a script in /work require('playwright') from
+# the global modules. certutil (libnss3-tools): Chromium trusts the NSS
+# store, not SSL_CERT_FILE, so sbx-init.sh puts the extra CAs there.
+# pentest builds FROM code, so both images get it.
+assert_match "code/Dockerfile installs playwright" 'npm install -g [^\\]*playwright@' "$dockerfile"
+assert_match "code/Dockerfile installs Chromium's headless shell with its deps" \
+  'playwright install --with-deps --only-shell chromium([[:space:]]|\\|$)' "$dockerfile"
+assert_match "code/Dockerfile bakes the browser outside HOME" \
+  '(^|[[:space:]])PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright([[:space:]]|\\|$)' "$dockerfile"
+assert_match "code/Dockerfile puts the global modules on NODE_PATH" \
+  '(^|[[:space:]])NODE_PATH=/usr/local/lib/node_modules([[:space:]]|\\|$)' "$dockerfile"
+assert_match "code/Dockerfile installs certutil" "(^|[[:space:]])libnss3-tools([[:space:]]|\\\\|$)" "$dockerfile"
+
 t_summary

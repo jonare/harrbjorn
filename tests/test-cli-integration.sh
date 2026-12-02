@@ -191,7 +191,7 @@ assert_no_match "workdir \$HOME: no proxy started"       '>> proxy' "$OUT"
 # ---- agent tools (tests/test-image-tools.sh) -----------------------------------------------
 # In both images: pentest builds FROM code, but a stale pentest image would
 # miss what was added to code since.
-TOOLS="git curl jq python3 node npm rg fd fdfind ps pgrep pkill tree xxd tmux strace"
+TOOLS="git curl jq python3 node npm rg fd fdfind ps pgrep pkill tree xxd tmux strace playwright certutil"
 TOOLS_PROBE='for t; do command -v "$t" >/dev/null && echo "tool-$t=yes"; done
 command -v ssh >/dev/null && echo tool-ssh=yes; true'
 for uc in code security; do
