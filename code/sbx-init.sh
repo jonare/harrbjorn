@@ -212,6 +212,22 @@ if os.path.isdir(ext_dir):
     if ext_dir not in psd["extensions"]:
         psd["extensions"].append(ext_dir)
     with open(ps, "w") as f: json.dump(psd, f, indent=2)
+
+# ------------------------------------------------------ pi terminal UI
+# pi's fullscreen TUI (its default) captures the mouse and copies a
+# selection with wl-copy or OSC 52. The sandbox has no display for wl-copy,
+# and OSC 52 works only where the terminal allows it (many do not, and the
+# README advises turning it off), so copying mostly does nothing. Regular
+# mode leaves selection and scrollback to the terminal. A mode chosen in pi
+# (/settings) is kept.
+ps = os.path.join(home, ".pi", "agent", "settings.json")
+os.makedirs(os.path.dirname(ps), exist_ok=True)
+try:
+    with open(ps) as f: psd = json.load(f)
+except (FileNotFoundError, ValueError):
+    psd = {}
+psd.setdefault("tuiMode", "regular")
+with open(ps, "w") as f: json.dump(psd, f, indent=2)
 PYEOF
 
 # ------------------------------------------------ CA bundle (--ca-cert, -p)

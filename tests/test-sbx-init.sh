@@ -204,4 +204,14 @@ assert_eq "NSS: the previous run's CAs replaced, the agent's own kept" \
 nss_init
 assert_eq "NSS: a run without a CA leaves none of harrbjorn's" 'own-ca C,, CN=own;' "$(nss_entries)"
 
+# pi's terminal UI starts in regular mode (the terminal's own selection and
+# scrollback): pi's fullscreen mode captures the mouse and copies through
+# wl-copy (no display in the sandbox) or OSC 52 (only where the terminal
+# allows it). A mode the user chose (pi's /settings) is kept.
+SJ="$H/.pi/agent/settings.json"
+rm -f "$SJ"; init
+assert_eq "pi: regular TUI by default"     regular    "$(jq_ "$SJ" tuiMode)"
+echo '{"tuiMode":"fullscreen"}' > "$SJ"; init
+assert_eq "pi: the user's TUI mode kept"   fullscreen "$(jq_ "$SJ" tuiMode)"
+
 t_summary

@@ -40,6 +40,11 @@ image comes with pi and Claude Code installed, and pi is preconfigured for
 the model in `.env`. Add other agents to `code/Dockerfile` or install them
 during a session.
 
+pi starts in its regular terminal UI, so you select and copy text with the
+terminal as usual. Its fullscreen mode (`/settings`) takes over the mouse
+and copies through OSC 52, which reaches your clipboard only if your
+terminal allows it.
+
 The model is an OpenAI-compatible endpoint (vLLM, llama.cpp, etc.), set in
 `.env` or the environment:
 
