@@ -8,7 +8,8 @@
 #                 SBX_EXTEND_<COMMAND>_IMAGE, a layer on top of it)
 #   SBX_CONTEXT   its build context (a directory with a Dockerfile)
 #   SBX_COMMAND   its subcommand (code|security), for the help text and
-#                 the name of SBX_EXTEND_<COMMAND>_IMAGE
+#                 the names of SBX_EXTEND_<COMMAND>_IMAGE and
+#                 SBX_<COMMAND>_MODEL_*
 #   SBX_EXAMPLES  its examples, for the help text (sbx_usage)
 # Network and workdir are capabilities from the command line (--net,
 # --work), not from the usecase.

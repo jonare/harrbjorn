@@ -264,7 +264,11 @@ sbx_resolve_session() {
 SBX_MODEL_VARS=(SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_MAX_TOKENS)
 
 # sbx_resolve_model — the model from SBX_MODEL_* (env/.env, see
-# SBX_MODEL_VARS); sbx-init.sh writes pi's models.json and settings.json from
+# SBX_MODEL_VARS), or the usecase's own SBX_<COMMAND>_MODEL_*
+# (SBX_CODE_MODEL_*, SBX_SECURITY_MODEL_*) when its base URL is set: then
+# all of it comes from that group and nothing from SBX_MODEL_*, so the
+# shared key never goes to another endpoint. The sandbox sees either as
+# SBX_MODEL_*; sbx-init.sh writes pi's models.json and settings.json from
 # them. Sets MODEL_ENV (NAME=VALUE for the sandbox), MODEL_URL (the base URL
 # as the sandbox sees it: loopback is pointed at the host through
 # host.containers.internal) and MODEL_PORT (its port when that is on the
@@ -272,20 +276,35 @@ SBX_MODEL_VARS=(SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_M
 # values never go on podman's command line (visible in ps): see
 # sbx_run_sandbox.
 sbx_resolve_model() {
-  local n
-  if [[ -z "${SBX_MODEL_BASE_URL:-}" ]]; then
+  local n v src=SBX_MODEL own="SBX_${SBX_COMMAND^^}_MODEL" url
+  url="${own}_BASE_URL"
+  if [[ -n "${!url:-}" ]]; then
+    src="$own"
+  else
+    # A group without its base URL would quietly run on the shared model.
+    for n in "${SBX_MODEL_VARS[@]}"; do
+      v="${n/#SBX_MODEL/$own}"
+      if [[ -n "${!v:-}" ]]; then
+        echo "error: $v is set, but not $url: $SBX_COMMAND's own model (${own}_*) needs its base URL." >&2
+        exit 1
+      fi
+    done
+  fi
+  url="${src}_BASE_URL"
+  if [[ -z "${!url:-}" ]]; then
     # No model is required: a sandbox for bash, or pi logged in to a
     # provider of its own (open it with --net), works without one.
-    echo "warn: no SBX_MODEL_BASE_URL (env/.env); pi gets no model settings." >&2
+    echo "warn: no SBX_MODEL_BASE_URL or ${own}_BASE_URL (env/.env); pi gets no model settings." >&2
     return 0
   fi
-  MODEL_URL="$(sbx_model_url "$SBX_MODEL_BASE_URL")"
+  MODEL_URL="$(sbx_model_url "${!url}")"
   MODEL_ENV+=("SBX_MODEL_BASE_URL=$MODEL_URL")
   for n in "${SBX_MODEL_VARS[@]}"; do
-    if [[ -n "${!n:-}" ]]; then MODEL_ENV+=("$n=${!n}"); fi
+    v="${n/#SBX_MODEL/$src}"
+    if [[ -n "${!v:-}" ]]; then MODEL_ENV+=("$n=${!v}"); fi
   done
   MODEL_PORT="$(sbx_trusted_model_port "$MODEL_URL")"
-  echo ">> model: ${SBX_MODEL:-?} at $MODEL_URL"
+  echo ">> model: ${!src:-?} at $MODEL_URL"
 }
 
 # sbx_resolve_egress — what the session may reach. Reads WORKDIR_ABS,

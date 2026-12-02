@@ -55,6 +55,19 @@ The model is an OpenAI-compatible endpoint (vLLM, llama.cpp, etc.), set in
 | `SBX_MODEL_API_KEY` | Optional (vLLM: `--api-key`) |
 | `SBX_MODEL_CONTEXT_WINDOW`, `SBX_MODEL_MAX_TOKENS` | Optional; pi otherwise assumes 128k/16k |
 
+To give a usecase a model of its own, use the same variables with
+`SBX_CODE_` or `SBX_SECURITY_` in front of `MODEL`, e.g.
+`SBX_SECURITY_MODEL_BASE_URL` and `SBX_SECURITY_MODEL`. When the usecase's
+`..._MODEL_BASE_URL` is set, it gets its whole model from that set and
+nothing from `SBX_MODEL_*`, not even the key. For the same server with
+another model, repeat the shared values in `.env`:
+
+```sh
+SBX_SECURITY_MODEL_BASE_URL=$SBX_MODEL_BASE_URL
+SBX_SECURITY_MODEL_API_KEY=$SBX_MODEL_API_KEY
+SBX_SECURITY_MODEL=my-other-model
+```
+
 The proxy always lets traffic through to the endpoint. The variables are
 set as environment variables inside the sandbox, so other agents can use
 them too, which also means the key is readable there. A `localhost` URL is

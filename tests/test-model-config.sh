@@ -65,4 +65,57 @@ SBX_MODEL_BASE_URL=https://llm.example.net/v1 run_main true
 sandbox_run SR
 assert_no_opt "no key: no -e SBX_MODEL_API_KEY"    SR -e 'SBX_MODEL_API_KEY.*'
 
+# ------------------------------------------------ a model per usecase
+# SBX_<COMMAND>_MODEL_* (SBX_CODE_MODEL_*, SBX_SECURITY_MODEL_*) is the
+# usecase's own model. With its base URL set, the usecase takes all of its
+# model from that group and nothing from SBX_MODEL_*: the shared key never
+# goes to another endpoint, the shared limits never describe another model.
+# The sandbox sees it as SBX_MODEL_* (sbx-init.sh is the same for both).
+ENV_KEYS="SBX_MODEL_BASE_URL SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_MAX_TOKENS"
+penv() { cat "$PLOG.env-$1" 2>/dev/null; }
+SBX_COMMAND=security \
+SBX_MODEL_BASE_URL=https://llm-a.example.net/v1 SBX_MODEL=shared SBX_MODEL_API_KEY=sk-shared \
+SBX_MODEL_CONTEXT_WINDOW=65536 SBX_MODEL_MAX_TOKENS=8192 \
+SBX_SECURITY_MODEL_BASE_URL=http://localhost:8001/v1 SBX_SECURITY_MODEL=sec SBX_SECURITY_MODEL_API_KEY=sk-sec \
+SBX_SECURITY_MODEL_CONTEXT_WINDOW=32768 \
+FAKE_PODMAN_ENV_KEYS="$ENV_KEYS" run_main true
+sandbox_run SR
+assert_eq     "usecase model: exit 0"                0 "$MAIN_RC"
+assert_eq     "usecase model: its base URL"          http://host.containers.internal:8001/v1 "$(penv SBX_MODEL_BASE_URL)"
+assert_eq     "usecase model: its model"             sec "$(penv SBX_MODEL)"
+assert_eq     "usecase model: its key"               sk-sec "$(penv SBX_MODEL_API_KEY)"
+assert_eq     "usecase model: its context window"    32768 "$(penv SBX_MODEL_CONTEXT_WINDOW)"
+assert_no_opt "usecase model: no shared max tokens"  SR -e 'SBX_MODEL_MAX_TOKENS.*'
+assert_no_opt "usecase model: its own names stay on the host" SR -e 'SBX_SECURITY_.*'
+assert_match  "usecase model: its port is trusted"   '169\.254\.1\.2:8001' "$(cat "$PLOG.config/proxy.yaml" 2>/dev/null)"
+assert_no_match "usecase model: the shared host is not opened" 'llm-a' "$(cat "$PLOG.config/acl.yaml" 2>/dev/null)"
+assert_match  "usecase model: logged"                '>> model: sec at http://host\.containers\.internal:8001/v1' "$MAIN_OUT"
+
+# Nothing mixes in from SBX_MODEL_*: without a key of its own the usecase
+# sends none, not the shared one.
+SBX_COMMAND=security \
+SBX_MODEL_BASE_URL=https://llm-a.example.net/v1 SBX_MODEL=shared SBX_MODEL_API_KEY=sk-shared \
+SBX_SECURITY_MODEL_BASE_URL=https://llm-b.example.net/v1 SBX_SECURITY_MODEL=sec \
+run_main true
+sandbox_run SR
+assert_eq     "usecase model, no key: exit 0"        0 "$MAIN_RC"
+assert_no_opt "usecase model, no key: not the shared key" SR -e 'SBX_MODEL_API_KEY.*'
+assert_match  "usecase model, no key: its host is opened" "'llm-b\.example\.net'" "$(cat "$PLOG.config/acl.yaml" 2>/dev/null)"
+
+# The other usecase's group does not apply: code keeps SBX_MODEL_*.
+SBX_COMMAND=code \
+SBX_MODEL_BASE_URL=https://llm-a.example.net/v1 SBX_MODEL=shared \
+SBX_SECURITY_MODEL_BASE_URL=https://llm-b.example.net/v1 SBX_SECURITY_MODEL=sec \
+FAKE_PODMAN_ENV_KEYS="$ENV_KEYS" run_main true
+assert_eq     "other usecase: the shared model"      shared "$(penv SBX_MODEL)"
+assert_eq     "other usecase: the shared base URL"   https://llm-a.example.net/v1 "$(penv SBX_MODEL_BASE_URL)"
+
+# A group without its base URL is a mistake (the usecase would quietly run
+# on the shared model): refused, naming the missing variable.
+SBX_COMMAND=security SBX_MODEL_BASE_URL=https://llm-a.example.net/v1 SBX_MODEL=shared \
+SBX_SECURITY_MODEL=sec run_main true
+assert_ne     "group without base URL: refused"      0 "$MAIN_RC"
+assert_match  "group without base URL: says which"   'SBX_SECURITY_MODEL_BASE_URL' "$MAIN_ERR"
+assert_fails  "group without base URL: no sandbox"   sandbox_run SR
+
 t_summary

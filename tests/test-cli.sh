@@ -80,6 +80,33 @@ assert_tail  "code: not the security layer"          SR harrbjorn/code:latest tr
 SBX_EXTEND_CODE_IMAGE="$LY" run_cli security true
 pentest_run SR
 assert_tail  "security: not the code layer"          SR harrbjorn/pentest:latest true
+# Each usecase can have its own model in .env: SBX_CODE_MODEL_* for code,
+# SBX_SECURITY_MODEL_* for security; neither reaches the other.
+cat > "$HR/.env" <<'ENV'
+SBX_CODE_MODEL_BASE_URL=https://llm-code.example.net/v1
+SBX_CODE_MODEL=coder
+SBX_SECURITY_MODEL_BASE_URL=https://llm-sec.example.net/v1
+SBX_SECURITY_MODEL=pentester
+ENV
+FAKE_PODMAN_ENV_KEYS=SBX_MODEL run_cli code true
+assert_eq    "code: its own model"                   coder "$(cat "$PLOG.env-SBX_MODEL" 2>/dev/null)"
+FAKE_PODMAN_ENV_KEYS=SBX_MODEL run_cli security true
+assert_eq    "security: its own model"               pentester "$(cat "$PLOG.env-SBX_MODEL" 2>/dev/null)"
+# The same server with another model, as README shows it: the shared
+# values repeated by reference.
+cat > "$HR/.env" <<'ENV'
+SBX_MODEL_BASE_URL=https://llm.example.net/v1
+SBX_MODEL_API_KEY=sk-shared
+SBX_MODEL=coder
+SBX_SECURITY_MODEL_BASE_URL=$SBX_MODEL_BASE_URL
+SBX_SECURITY_MODEL_API_KEY=$SBX_MODEL_API_KEY
+SBX_SECURITY_MODEL=pentester
+ENV
+FAKE_PODMAN_ENV_KEYS="SBX_MODEL SBX_MODEL_BASE_URL SBX_MODEL_API_KEY" run_cli security true
+assert_eq    "security, same server: its model"      pentester "$(cat "$PLOG.env-SBX_MODEL" 2>/dev/null)"
+assert_eq    "security, same server: the shared URL" https://llm.example.net/v1 "$(cat "$PLOG.env-SBX_MODEL_BASE_URL" 2>/dev/null)"
+assert_eq    "security, same server: the shared key" sk-shared "$(cat "$PLOG.env-SBX_MODEL_API_KEY" 2>/dev/null)"
+rm -f "$HR/.env"
 
 # ---------------------------------------------------------------- help text
 # opts — the options sbx_parse_args accepts, one per line (--resume=ID as
