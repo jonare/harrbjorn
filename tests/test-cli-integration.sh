@@ -209,8 +209,8 @@ assert_eq    "security: exit 0"                          0 "$RC"
 assert_match "security: the pentest image"               '>> sandbox \[pentest\]: image=harrbjorn/pentest:latest' "$OUT"
 assert_eq    "security: pentest tools"                   yes "$(val nmap)"
 
-# ---- your own image layer: pi's system prompt and extensions ------------------------------
-# A layer (SBX_SECURITY_LAYER) built on top of the pentest image: its
+# ---- extending the image: pi's system prompt and extensions ---------------------------------
+# SBX_EXTEND_SECURITY_IMAGE: a layer built on top of the pentest image. Its
 # SYSTEM.md lands where pi reads it, pi loads its extension from the
 # read-only image (`--list-models` loads extensions without a model), and
 # the pentest tools are still there.
@@ -221,15 +221,15 @@ printf '%s\n' 'ARG BASE' 'FROM ${BASE}' \
 echo "layer-prompt-$$" > "$LY/SYSTEM.md"
 printf '%s\n' 'import { writeFileSync } from "node:fs";' \
   'export default function () { writeFileSync("/tmp/ext-loaded", "yes"); }' > "$LY/extensions/probe.ts"
-SBX_SECURITY_LAYER="$LY" hb security --work none sh -c '
+SBX_EXTEND_SECURITY_IMAGE="$LY" hb security --work none sh -c '
   echo "prompt=$(cat ~/.pi/agent/SYSTEM.md)"
   pi --list-models >/dev/null 2>&1; echo "ext=$(cat /tmp/ext-loaded 2>/dev/null)"
   command -v nmap >/dev/null && echo nmap=yes'
 assert_eq    "layer: exit 0"                             0 "$RC"
-assert_match "layer: runs the layer image"               '>> sandbox \[pentest\]: image=harrbjorn/pentest-layer:latest' "$OUT"
+assert_match "layer: runs the layer image"               '>> sandbox \[pentest\]: image=harrbjorn/pentest-extended:latest' "$OUT"
 assert_eq    "layer: pi's system prompt installed"       "layer-prompt-$$" "$(val prompt)"
 assert_eq    "layer: pi loads its extension"             yes "$(val ext)"
 assert_eq    "layer: on top of the pentest image"        yes "$(val nmap)"
-podman rmi harrbjorn/pentest-layer:latest >/dev/null 2>&1
+podman rmi harrbjorn/pentest-extended:latest >/dev/null 2>&1
 
 t_summary

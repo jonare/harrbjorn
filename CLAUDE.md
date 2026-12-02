@@ -36,9 +36,10 @@ Consequences:
   `sbx-relay:latest` is only built with `-p` (a relay change needs
   `--rebuild -p HOST:PORT`).
 
-  The usecase's own layer (`SBX_CODE_LAYER` / `SBX_SECURITY_LAYER`) is the
-  exception: it is built at every start, but on top of whatever base image
-  exists, so a stale base still makes it stale.
+  What extends a usecase's image (`SBX_EXTEND_CODE_IMAGE` /
+  `SBX_EXTEND_SECURITY_IMAGE`) is the exception: it is built at every
+  start, but on top of whatever base image exists, so a stale base still
+  makes it stale.
 
 An example of the failure this causes: the Burp CA auto-install (recognised
 by `>> Burp CA installed from …/cert` on stderr) was added to

@@ -61,11 +61,11 @@ calls.
 Claude Code has no model configured: log in during the session and open
 `--net @anthropic`.
 
-### Your own image layer
+### Extending the image
 
 To add tools or files to the image without changing the repo, point
-`SBX_CODE_LAYER` or `SBX_SECURITY_LAYER` (in `.env` or the environment) at a
-directory with a Dockerfile:
+`SBX_EXTEND_CODE_IMAGE` or `SBX_EXTEND_SECURITY_IMAGE` (in `.env` or the
+environment) at a directory with a Dockerfile:
 
 ```dockerfile
 ARG BASE
@@ -125,7 +125,7 @@ Other settings in `.env` (documented in `.env.example`):
 | `SBX_CA_CERTS` | | Colon-separated CA files, like `--ca-cert` |
 | `SBX_UPSTREAM_PORT` | `3129` | Upstream port for `-p` |
 | `SBX_KEEP_SESSIONS` | `10` | Sessions kept per workdir |
-| `SBX_CODE_LAYER`, `SBX_SECURITY_LAYER` | | Your own image layer, see [Your own image layer](#your-own-image-layer) |
+| `SBX_EXTEND_CODE_IMAGE`, `SBX_EXTEND_SECURITY_IMAGE` | | A directory with a Dockerfile, see [Extending the image](#extending-the-image) |
 
 ## Network (`--net`)
 

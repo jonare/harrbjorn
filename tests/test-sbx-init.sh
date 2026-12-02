@@ -84,9 +84,9 @@ rm -rf "$H"; mkdir -p "$H"
 assert_ok "init on an empty HOME" init
 assert_eq "seeded on an empty HOME"        baked "$(cat "$ST/node_modules/pi-subagents/index.js" 2>/dev/null)"
 
-# pi's system prompt: a SYSTEM.md in the image's pi directory (e.g. from a
-# layer, SBX_CODE_LAYER/SBX_SECURITY_LAYER) replaces pi's own. pi reads it
-# only from $HOME/.pi/agent, which the agent controls between runs: every
+# pi's system prompt: a SYSTEM.md in the image's pi directory (e.g. from
+# SBX_EXTEND_CODE_IMAGE / SBX_EXTEND_SECURITY_IMAGE) replaces pi's own. pi
+# reads it only from $HOME/.pi/agent, which the agent controls between runs: every
 # run installs the image's copy, replacing what is there (a planted symlink
 # is replaced, not followed). Without one in the image, HOME's is kept.
 PD="$T_TMP/pi-dir"; PS="$H/.pi/agent/SYSTEM.md"; mkdir -p "$PD"

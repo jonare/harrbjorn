@@ -179,10 +179,11 @@ if os.path.isdir(ext_nm) and os.listdir(ext_nm):
 
 # ---------------------------------------------------- pi system prompt
 # A SYSTEM.md in the image's pi directory (put there by a layer:
-# SBX_CODE_LAYER / SBX_SECURITY_LAYER) replaces pi's system prompt. pi reads
-# it only from $HOME/.pi/agent, which is agent-controlled between runs, so
-# every run installs the image's copy afresh: whatever is in its place (an
-# edited copy, a symlink, a directory) is removed first, never followed.
+# SBX_EXTEND_CODE_IMAGE / SBX_EXTEND_SECURITY_IMAGE) replaces pi's system
+# prompt. pi reads it only from $HOME/.pi/agent, which is agent-controlled
+# between runs, so every run installs the image's copy afresh: whatever is
+# in its place (an edited copy, a symlink, a directory) is removed first,
+# never followed.
 # Without one in the image, $HOME is left as it is.
 # SBX_PI_BAKED_DIR overrides the image's pi directory (tests only).
 baked_dir = os.environ.get("SBX_PI_BAKED_DIR", "/usr/local/share/pi/agent")

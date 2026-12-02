@@ -186,11 +186,12 @@ sbx_load_config() {
     echo "error: SBX_KEEP_SESSIONS must be a positive integer (got '$KEEP_SESSIONS')." >&2
     exit 1
   fi
-  # The usecase's image layer, SBX_<COMMAND>_LAYER (SBX_CODE_LAYER,
-  # SBX_SECURITY_LAYER): a directory with a Dockerfile, built on top of the
-  # usecase's image (sbx_build_images). It is a build input the host builds
-  # with network, so it is kept apart from the workdir, where the agent writes.
-  local layer_var="SBX_${SBX_COMMAND^^}_LAYER"
+  # What extends the usecase's image, SBX_EXTEND_<COMMAND>_IMAGE
+  # (SBX_EXTEND_CODE_IMAGE, SBX_EXTEND_SECURITY_IMAGE): a directory with a
+  # Dockerfile, built as a layer on top of the usecase's image
+  # (sbx_build_images). It is a build input the host builds with network, so
+  # it is kept apart from the workdir, where the agent writes.
+  local layer_var="SBX_EXTEND_${SBX_COMMAND^^}_IMAGE"
   if [[ -n "${!layer_var:-}" ]]; then
     if [[ ! -f "${!layer_var}/Dockerfile" ]]; then
       echo "error: $layer_var: no Dockerfile in ${!layer_var}" >&2
@@ -198,10 +199,10 @@ sbx_load_config() {
     fi
     LAYER="$(realpath -- "${!layer_var}")"
     if _sbx_under "$LAYER" "$WORKDIR_ABS"; then
-      echo "error: $layer_var: $LAYER lies inside the workdir ($WORKDIR_ABS), where the agent writes; keep the layer outside it." >&2
+      echo "error: $layer_var: $LAYER lies inside the workdir ($WORKDIR_ABS), where the agent writes; keep it outside." >&2
       exit 1
     elif _sbx_under "$WORKDIR_ABS" "$LAYER"; then
-      echo "error: $layer_var: $LAYER contains the workdir ($WORKDIR_ABS), where the agent writes; keep the layer outside it." >&2
+      echo "error: $layer_var: $LAYER contains the workdir ($WORKDIR_ABS), where the agent writes; keep it outside." >&2
       exit 1
     fi
   fi
@@ -398,7 +399,7 @@ sbx_build_images() {
   sbx_build_image "$SBX_IMAGE" "$SBX_CONTEXT" "$REBUILD" "$BUILD_CA"
   IMAGE="$SBX_IMAGE"
   if [[ -n "$LAYER" ]]; then
-    IMAGE="${SBX_IMAGE%:*}-layer:latest"
+    IMAGE="${SBX_IMAGE%:*}-extended:latest"
     sbx_build_layer "$IMAGE" "$SBX_IMAGE" "$LAYER" "$BUILD_CA"
   fi
   # Smokescreen always (with -p as the external proxy's upstream); the relay
