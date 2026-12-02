@@ -80,7 +80,13 @@ must not lie inside the workdir, or the workdir inside it.
 
 A `SYSTEM.md` in `/usr/local/share/pi/agent/` replaces pi's system prompt.
 It is copied into the session's HOME at every start, so a change the agent
-makes to it lasts only until the next one.
+makes to it lasts only until the next one. With your own `SYSTEM.md`, pi
+leaves out its tool list and the tools' guidelines, including those of
+extensions; describe the tools in `SYSTEM.md` instead.
+
+pi extensions go in `/usr/local/share/pi/agent/extensions/` (`.ts` or
+`.js` files, or directories with an `index.ts`). pi loads them from the
+image, so the agent cannot change their code.
 
 ## Usage
 

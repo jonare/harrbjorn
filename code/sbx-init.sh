@@ -185,12 +185,32 @@ if os.path.isdir(ext_nm) and os.listdir(ext_nm):
 # edited copy, a symlink, a directory) is removed first, never followed.
 # Without one in the image, $HOME is left as it is.
 # SBX_PI_BAKED_DIR overrides the image's pi directory (tests only).
-prompt = os.path.join(os.environ.get("SBX_PI_BAKED_DIR", "/usr/local/share/pi/agent"), "SYSTEM.md")
+baked_dir = os.environ.get("SBX_PI_BAKED_DIR", "/usr/local/share/pi/agent")
+prompt = os.path.join(baked_dir, "SYSTEM.md")
 if os.path.isfile(prompt):
     dst = os.path.join(home, ".pi", "agent", "SYSTEM.md")
     clear(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(prompt, dst)
+
+# ------------------------------------------------- pi extensions (code)
+# An extensions directory in the image's pi directory (from a layer) is
+# listed in pi's settings at every run. pi loads the code where it is, in
+# the read-only image, so the agent cannot change it; it can only drop the
+# entry, until the next run. The agent's own entries are kept.
+ext_dir = os.path.join(baked_dir, "extensions")
+if os.path.isdir(ext_dir):
+    ps = os.path.join(home, ".pi", "agent", "settings.json")
+    os.makedirs(os.path.dirname(ps), exist_ok=True)
+    try:
+        with open(ps) as f: psd = json.load(f)
+    except (FileNotFoundError, ValueError):
+        psd = {}
+    if not isinstance(psd.get("extensions"), list):
+        psd["extensions"] = []
+    if ext_dir not in psd["extensions"]:
+        psd["extensions"].append(ext_dir)
+    with open(ps, "w") as f: json.dump(psd, f, indent=2)
 PYEOF
 
 # ------------------------------------------------ CA bundle (--ca-cert, -p)
