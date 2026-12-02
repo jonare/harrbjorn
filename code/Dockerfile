@@ -73,6 +73,26 @@ RUN --mount=type=secret,id=sbx_ca \
  && for src in $PI_EXTENSIONS; do PI_CODING_AGENT_DIR=/usr/local/share/pi/agent pi install "$src"; done \
  && rm -rf /root/.npm /root/.pi /tmp/sbx-ca.pem
 
+# Headless browser for pages whose content JS builds (SPAs): Playwright and
+# the Chromium headless shell of its own version (a distro chromium drifts
+# from the build Playwright is made for). The browser is baked here, outside
+# HOME: the rootfs is read-only at runtime and HOME is a bind mount, so it
+# cannot be downloaded in a session. NODE_PATH lets a script in /work
+# require('playwright') from the global modules. Chromium ignores
+# SSL_CERT_FILE and trusts the NSS store in HOME, so sbx-init.sh puts the
+# extra CAs there with certutil (libnss3-tools). Playwright runs Chromium
+# with --no-sandbox: its sandbox needs user namespaces, which the sandbox
+# does not grant; the container is the boundary.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    NODE_PATH=/usr/local/lib/node_modules
+RUN --mount=type=secret,id=sbx_ca \
+    if [ -s /run/secrets/sbx_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/sbx_ca; fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends libnss3-tools \
+ && npm install -g playwright@1.65.2 \
+ && playwright install --with-deps --only-shell chromium \
+ && rm -rf /var/lib/apt/lists/* /root/.npm
+
 # The base image ships only the POSIX/C locale (LC_CTYPE=POSIX, single-byte),
 # which mis-handles the multi-byte UTF-8 a Norwegian keyboard emits for
 # å/ø/æ in interactive mode. Generate a Norwegian UTF-8 locale plus a neutral

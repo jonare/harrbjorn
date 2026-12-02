@@ -257,6 +257,34 @@ if [ -n "$ca_msgs" ] && cat "$sys_bundle" "$extra" > "$bundle" 2>/dev/null; then
            CURL_CA_BUNDLE="$bundle" GIT_SSL_CAINFO="$bundle"
     printf '%s (SSL_CERT_FILE=%s)\n' "$ca_msgs" "$bundle" >&2
 fi
+# Chromium (Playwright) ignores those variables: on Linux it trusts the NSS
+# store in $HOME/.pki/nssdb. The same CAs go in there, one entry each under
+# harrbjorn's own nicknames (harrbjorn-ca-N). The store outlives the run in
+# agent-controlled storage, so they are replaced on every run, and removed
+# when the run has none; the agent's own entries are kept.
+nssdir="$HOME/.pki/nssdb"
+if command -v certutil >/dev/null 2>&1; then
+    if [ -f "$nssdir/cert9.db" ]; then
+        for nick in $(certutil -L -d "sql:$nssdir" 2>/dev/null \
+                      | sed -n 's/^\(harrbjorn-ca-[0-9][0-9]*\)[[:space:]].*/\1/p'); do
+            certutil -D -d "sql:$nssdir" -n "$nick" 2>/dev/null
+        done
+    fi
+    if [ -n "$extra" ] && [ -s "$extra" ] && nsstmp="$(mktemp -d /tmp/sbx-nss.XXXXXX 2>/dev/null)"; then
+        awk -v d="$nsstmp" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/" n ".pem" }
+                            f { print > f }
+                            /-----END CERTIFICATE-----/ { close(f); f = "" }' "$extra"
+        mkdir -p "$nssdir"
+        [ -f "$nssdir/cert9.db" ] || certutil -N -d "sql:$nssdir" --empty-password 2>/dev/null
+        i=1
+        while [ -f "$nsstmp/$i.pem" ]; do
+            certutil -A -d "sql:$nssdir" -n "harrbjorn-ca-$i" -t "C,," -i "$nsstmp/$i.pem" 2>/dev/null \
+              || echo "warn: CA $i not added to Chromium's NSS store ($nssdir)" >&2
+            i=$((i + 1))
+        done
+        rm -rf "$nsstmp"
+    fi
+fi
 rm -f "${extra:-}"
 
 if [ "$#" -gt 0 ]; then

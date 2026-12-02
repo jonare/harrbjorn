@@ -151,4 +151,57 @@ out="$(show_ca_env 2>/dev/null)"
 assert_match "CA: without a CA no SSL_CERT_FILE" '(^|'$'\n'')SSL_CERT_FILE=($|'$'\n'')' "$out"
 if [[ -e "$H/.sbx-ca-bundle.pem" ]]; then bad "CA: without a CA no bundle" "exists"; else ok "CA: without a CA no bundle"; fi
 
+# Chromium (Playwright) ignores those variables: on Linux it trusts the NSS
+# store in $HOME/.pki/nssdb. The same CAs go in there, one entry each under
+# harrbjorn's own nicknames, replaced on every run (none left when the run
+# has none); the agent's own entries are kept. A fake certutil (state in
+# <db>/cert9.db, one "nickname<TAB>trust<TAB>subject" line per entry)
+# stands in for libnss3-tools, which the host need not have.
+FB="$T_TMP/fakebin"; mkdir -p "$FB"
+cat > "$FB/certutil" <<'SH'
+#!/usr/bin/env bash
+op="" d="" n="" t="" i=""
+while (($#)); do
+  case "$1" in
+    -N|-L|-A|-D) op="$1" ;;
+    -d) d="${2#sql:}"; shift ;;
+    -n) n="$2"; shift ;;
+    -t) t="$2"; shift ;;
+    -i) i="$2"; shift ;;
+  esac
+  shift
+done
+db="$d/cert9.db"
+case "$op" in
+  -N) [[ -d "$d" && ! -e "$db" ]] || exit 1; : > "$db" ;;
+  -L) [[ -f "$db" ]] || exit 255
+      printf '\n%-60s %s\n%-60s %s\n\n' "Certificate Nickname" "Trust Attributes" "" "SSL,S/MIME,JAR/XPI"
+      while IFS=$'\t' read -r nn tt _; do printf '%-60s %s\n' "$nn" "$tt"; done < "$db" ;;
+  -A) [[ -f "$db" && -f "$i" ]] || exit 255
+      printf '%s\t%s\t%s\n' "$n" "$t" "$(openssl x509 -noout -subject -in "$i")" >> "$db" ;;
+  -D) [[ -f "$db" ]] && grep -q "^$n"$'\t' "$db" || exit 255
+      awk -F'\t' -v n="$n" '!done && $1 == n { done = 1; next } 1' "$db" > "$db.new" && mv "$db.new" "$db" ;;
+  *) exit 2 ;;
+esac
+SH
+chmod 755 "$FB/certutil"
+NSS="$H/.pki/nssdb/cert9.db"
+ca_pem() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /dev/null \
+             -out /dev/stdout -days 2 -subj "/CN=$1" 2>/dev/null; }
+nss_init() { env PATH="$FB:$PATH" HOME="$H" SBX_PI_BAKED_STORE="$B" SBX_SYSTEM_CA_BUNDLE="$T_TMP/system.pem" "$@" \
+               sh "$T_REPO/code/sbx-init.sh" true 2>/dev/null; }
+nss_entries() { cut -f1-3 --output-delimiter=' ' "$NSS" 2>/dev/null | sed 's/subject= *//' | sort | tr '\n' ';'; }
+rm -rf "$H/.pki"
+nss_init
+if [[ -e "$NSS" ]]; then bad "NSS: without a CA no store is created" "exists"; else ok "NSS: without a CA no store is created"; fi
+nss_init SBX_EXTRA_CA_PEM="$(ca_pem one; ca_pem two)"
+assert_eq "NSS: the store is created, one trusted CA entry per certificate" \
+  'harrbjorn-ca-1 C,, CN=one;harrbjorn-ca-2 C,, CN=two;' "$(nss_entries)"
+printf 'own-ca\tC,,\tCN=own\n' >> "$NSS"
+nss_init SBX_EXTRA_CA_PEM="$(ca_pem three)"
+assert_eq "NSS: the previous run's CAs replaced, the agent's own kept" \
+  'harrbjorn-ca-1 C,, CN=three;own-ca C,, CN=own;' "$(nss_entries)"
+nss_init
+assert_eq "NSS: a run without a CA leaves none of harrbjorn's" 'own-ca C,, CN=own;' "$(nss_entries)"
+
 t_summary

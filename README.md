@@ -16,7 +16,7 @@ for the session. No sudo, no daemon.
 
 | Use case | Image | Tools |
 |---|---|---|
-| `code` | `harrbjorn/code` | node, python3, git, build-essential, rg, fd, jq, tmux, strace, claude, pi |
+| `code` | `harrbjorn/code` | node, python3, git, build-essential, rg, fd, jq, tmux, strace, Playwright with headless Chromium, claude, pi |
 | `security` | `harrbjorn/pentest` | same as `code`, plus nmap, sqlmap, hydra, ffuf, whatweb |
 
 ## Setup
@@ -262,8 +262,9 @@ harrbjorn security --net target.example.com -p 127.0.0.1:4321 pi -p "Test the ta
 
 Behind a TLS-inspecting middlebox, both image builds and HTTPS from the
 sandbox fail. `--ca-cert FILE` (repeatable, PEM or DER) or `SBX_CA_CERTS`
-adds the CA to the image builds (as a build secret, never in a layer) and
-to the sandbox's CA bundle. Rebuild the first time:
+adds the CA to the image builds (as a build secret, never in a layer), to
+the sandbox's CA bundle and to Chromium's certificate store. Rebuild the
+first time:
 
 ```bash
 harrbjorn code --rebuild --ca-cert /path/to/root-ca.crt true
@@ -326,9 +327,10 @@ harrbjorn does **not** protect against:
 
 ## Limitations
 
-- Only proxy-aware tools reach the targets. curl, git and python use
-  `HTTP(S)_PROXY`, sqlmap needs `--proxy "$HTTP_PROXY"`, and nmap and hydra
-  (raw sockets) cannot reach them.
+- Only proxy-aware tools reach the targets. curl, git, python and
+  Playwright's Chromium use `HTTP(S)_PROXY`, sqlmap needs
+  `--proxy "$HTTP_PROXY"`, and nmap and hydra (raw sockets) cannot reach
+  them.
 - An image is only built when it is missing. If you change `code/`,
   `pentest/`, `proxy/` or `relay/`, or want newer versions of Claude Code
   and pi, use `--rebuild`. `harrbjorn security --rebuild` rebuilds both
