@@ -77,6 +77,18 @@ sbx_build_image() {
   fi
 }
 
+# sbx_build_layer IMAGE BASE DIR [CA_FILE] — build IMAGE from DIR's
+# Dockerfile on top of the image BASE (--build-arg BASE: the Dockerfile
+# starts with `ARG BASE` and `FROM ${BASE}`). Always, not only when missing:
+# the layer cache keeps an unchanged layer cheap, and a changed DIR or a
+# rebuilt BASE is never stale. CA_FILE as for sbx_build_image.
+sbx_build_layer() {
+  local img="$1" base="$2" dir="$3" ca="${4:-}" secret=()
+  [[ -n "$ca" ]] && secret=(--secret "id=sbx_ca,src=$ca")
+  echo ">> building $img from $dir"
+  $PODMAN build ${secret[@]+"${secret[@]}"} --build-arg "BASE=$base" -t "$img" "$dir"
+}
+
 # ------------------------------------------------- extra CAs (--ca-cert)
 # sbx_ca_pem FILE... — print every certificate in FILEs as PEM blocks: PEM
 # files (one certificate or a bundle, text around them is dropped) or a

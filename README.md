@@ -61,6 +61,33 @@ calls.
 Claude Code has no model configured: log in during the session and open
 `--net @anthropic`.
 
+### Extending the image
+
+To add tools or files to the image without changing the repo, point
+`SBX_EXTEND_CODE_IMAGE` or `SBX_EXTEND_SECURITY_IMAGE` (in `.env` or the
+environment) at a directory with a Dockerfile:
+
+```dockerfile
+ARG BASE
+FROM ${BASE}
+COPY SYSTEM.md /usr/local/share/pi/agent/SYSTEM.md
+```
+
+harrbjorn builds it on top of the usecase's image at every start (cached
+when nothing has changed) and runs the result. `RUN` steps run as `agent`;
+use `USER root` to install packages. The directory is a build input, so it
+must not lie inside the workdir, or the workdir inside it.
+
+A `SYSTEM.md` in `/usr/local/share/pi/agent/` replaces pi's system prompt.
+It is copied into the session's HOME at every start, so a change the agent
+makes to it lasts only until the next one. With your own `SYSTEM.md`, pi
+leaves out its tool list and the tools' guidelines, including those of
+extensions; describe the tools in `SYSTEM.md` instead.
+
+pi extensions go in `/usr/local/share/pi/agent/extensions/` (`.ts` or
+`.js` files, or directories with an `index.ts`). pi loads them from the
+image, so the agent cannot change their code.
+
 ## Usage
 
 ```
@@ -98,6 +125,7 @@ Other settings in `.env` (documented in `.env.example`):
 | `SBX_CA_CERTS` | | Colon-separated CA files, like `--ca-cert` |
 | `SBX_UPSTREAM_PORT` | `3129` | Upstream port for `-p` |
 | `SBX_KEEP_SESSIONS` | `10` | Sessions kept per workdir |
+| `SBX_EXTEND_CODE_IMAGE`, `SBX_EXTEND_SECURITY_IMAGE` | | A directory with a Dockerfile, see [Extending the image](#extending-the-image) |
 
 ## Network (`--net`)
 

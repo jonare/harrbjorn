@@ -65,6 +65,21 @@ run_cli security true
 pentest_run SR
 assert_opt   "security: .env.example keeps the preset" SR --pids-limit 2048
 rm -f "$HR/.env"
+# Each usecase extends its own image: SBX_EXTEND_SECURITY_IMAGE the pentest
+# image (security), SBX_EXTEND_CODE_IMAGE the code image; neither reaches
+# the other.
+LY="$T_TMP/layer"; mkdir -p "$LY"; printf 'ARG BASE\nFROM ${BASE}\n' > "$LY/Dockerfile"
+SBX_EXTEND_SECURITY_IMAGE="$LY" run_cli security true
+pentest_run SR
+find_call B build -t 'harrbjorn/pentest-extended:latest'
+assert_opt   "security: its layer on the pentest image" B --build-arg 'BASE=harrbjorn/pentest:latest'
+assert_tail  "security: runs its layer"              SR harrbjorn/pentest-extended:latest true
+SBX_EXTEND_SECURITY_IMAGE="$LY" run_cli code true
+sandbox_run SR
+assert_tail  "code: not the security layer"          SR harrbjorn/code:latest true
+SBX_EXTEND_CODE_IMAGE="$LY" run_cli security true
+pentest_run SR
+assert_tail  "security: not the code layer"          SR harrbjorn/pentest:latest true
 
 # ---------------------------------------------------------------- help text
 # opts — the options sbx_parse_args accepts, one per line (--resume=ID as

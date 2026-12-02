@@ -4,9 +4,11 @@
 #
 # The CLI (harrbjorn) sets the usecase's contract before sourcing:
 #   SBX_USECASE   code|pentest (log lines, container and session names)
-#   SBX_IMAGE     the image that is built when missing, and run
+#   SBX_IMAGE     the image that is built when missing, and run (or, with
+#                 SBX_EXTEND_<COMMAND>_IMAGE, a layer on top of it)
 #   SBX_CONTEXT   its build context (a directory with a Dockerfile)
-#   SBX_COMMAND   its subcommand (code|security), for the help text
+#   SBX_COMMAND   its subcommand (code|security), for the help text and
+#                 the name of SBX_EXTEND_<COMMAND>_IMAGE
 #   SBX_EXAMPLES  its examples, for the help text (sbx_usage)
 # Network and workdir are capabilities from the command line (--net,
 # --work), not from the usecase.

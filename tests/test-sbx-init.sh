@@ -84,6 +84,49 @@ rm -rf "$H"; mkdir -p "$H"
 assert_ok "init on an empty HOME" init
 assert_eq "seeded on an empty HOME"        baked "$(cat "$ST/node_modules/pi-subagents/index.js" 2>/dev/null)"
 
+# pi's system prompt: a SYSTEM.md in the image's pi directory (e.g. from
+# SBX_EXTEND_CODE_IMAGE / SBX_EXTEND_SECURITY_IMAGE) replaces pi's own. pi
+# reads it only from $HOME/.pi/agent, which the agent controls between runs: every
+# run installs the image's copy, replacing what is there (a planted symlink
+# is replaced, not followed). Without one in the image, HOME's is kept.
+PD="$T_TMP/pi-dir"; PS="$H/.pi/agent/SYSTEM.md"; mkdir -p "$PD"
+baked_init() { HOME="$H" SBX_PI_BAKED_STORE="$B" SBX_PI_BAKED_DIR="$PD" sh "$T_REPO/code/sbx-init.sh" true; }
+rm -rf "$PS"; baked_init
+if [[ -e "$PS" ]]; then bad "prompt: none in the image, none installed" "exists"; else ok "prompt: none in the image, none installed"; fi
+echo own > "$PS"; baked_init
+assert_eq "prompt: none in the image, HOME's kept"     own "$(cat "$PS")"
+echo image-prompt > "$PD/SYSTEM.md"
+baked_init
+assert_eq "prompt: the image's replaces HOME's"        image-prompt "$(cat "$PS")"
+echo edited > "$PS"; baked_init
+assert_eq "prompt: an edited copy is restored"         image-prompt "$(cat "$PS")"
+rm -f "$PS"; ln -s "$T_TMP/elsewhere/planted.md" "$PS"; baked_init
+if [[ -L "$PS" ]]; then bad "prompt: a planted symlink is replaced" "still a symlink"; else ok "prompt: a planted symlink is replaced"; fi
+if [[ -e "$T_TMP/elsewhere/planted.md" ]]; then bad "prompt: the symlink is not followed" "target written"; else ok "prompt: the symlink is not followed"; fi
+assert_eq "prompt: installed in its place"             image-prompt "$(cat "$PS" 2>/dev/null)"
+rm -f "$PS"; mkdir -p "$PS/sub"; baked_init
+assert_eq "prompt: a directory in its place is replaced" image-prompt "$(cat "$PS" 2>/dev/null)"
+rm -rf "$H/.pi"; baked_init
+assert_eq "prompt: installed on an empty HOME"         image-prompt "$(cat "$PS" 2>/dev/null)"
+
+# pi extensions in the image: an extensions directory in the image's pi
+# directory is listed in pi's settings at every run, so pi loads the code
+# where it is, in the read-only image. The agent's own entries are kept.
+SJ="$H/.pi/agent/settings.json"; PE="$PD/extensions"
+ext_list() { python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("extensions",[])))' "$SJ" 2>/dev/null; }
+rm -rf "$H/.pi"; baked_init
+assert_eq "extensions: none in the image, none listed" "" "$(ext_list)"
+mkdir -p "$PE"
+echo '{"extensions":["/own/ext"],"theme":"dark"}' > "$SJ"; baked_init
+assert_eq "extensions: the image's listed, the agent's kept" "/own/ext $PE" "$(ext_list)"
+assert_match "extensions: other settings kept"        '"theme": ?"dark"' "$(cat "$SJ")"
+baked_init
+assert_eq "extensions: listed once"                   "/own/ext $PE" "$(ext_list)"
+echo '{"extensions":"garbage"}' > "$SJ"; baked_init
+assert_eq "extensions: a broken list is replaced"     "$PE" "$(ext_list)"
+rm -rf "$H/.pi"; baked_init
+assert_eq "extensions: listed on an empty HOME"       "$PE" "$(ext_list)"
+
 # Extra CA from the host (SBX_EXTRA_CA_PEM, from --ca-cert/SBX_CA_CERTS): one
 # combined bundle (system store + CA) in $HOME, and the tools' CA variables
 # point at it. Without a CA nothing is touched.
