@@ -82,7 +82,7 @@ Claude Code has no model configured: log in during the session and open
 ### Extending the image
 
 To add tools or files to the image without changing the repo, point
-`SBX_EXTEND_CODE_IMAGE` or `SBX_EXTEND_SECURITY_IMAGE` (in `.env` or the
+`SBX_CODE_EXTEND_IMAGE` or `SBX_SECURITY_EXTEND_IMAGE` (in `.env` or the
 environment) at a directory with a Dockerfile:
 
 ```dockerfile
@@ -143,7 +143,7 @@ Other settings in `.env` (documented in `.env.example`):
 | `SBX_CA_CERTS` | | Colon-separated CA files, like `--ca-cert` |
 | `SBX_UPSTREAM_PORT` | `3129` | Upstream port for `-p` |
 | `SBX_KEEP_SESSIONS` | `10` | Sessions kept per workdir |
-| `SBX_EXTEND_CODE_IMAGE`, `SBX_EXTEND_SECURITY_IMAGE` | | A directory with a Dockerfile, see [Extending the image](#extending-the-image) |
+| `SBX_CODE_EXTEND_IMAGE`, `SBX_SECURITY_EXTEND_IMAGE` | | A directory with a Dockerfile, see [Extending the image](#extending-the-image) |
 
 ## Network (`--net`)
 

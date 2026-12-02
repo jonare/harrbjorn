@@ -36,8 +36,8 @@ Consequences:
   `sbx-relay:latest` is only built with `-p` (a relay change needs
   `--rebuild -p HOST:PORT`).
 
-  What extends a usecase's image (`SBX_EXTEND_CODE_IMAGE` /
-  `SBX_EXTEND_SECURITY_IMAGE`) is the exception: it is built at every
+  What extends a usecase's image (`SBX_CODE_EXTEND_IMAGE` /
+  `SBX_SECURITY_EXTEND_IMAGE`) is the exception: it is built at every
   start, but on top of whatever base image exists, so a stale base still
   makes it stale.
 

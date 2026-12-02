@@ -186,12 +186,18 @@ sbx_load_config() {
     echo "error: SBX_KEEP_SESSIONS must be a positive integer (got '$KEEP_SESSIONS')." >&2
     exit 1
   fi
-  # What extends the usecase's image, SBX_EXTEND_<COMMAND>_IMAGE
-  # (SBX_EXTEND_CODE_IMAGE, SBX_EXTEND_SECURITY_IMAGE): a directory with a
+  # What extends the usecase's image, SBX_<COMMAND>_EXTEND_IMAGE
+  # (SBX_CODE_EXTEND_IMAGE, SBX_SECURITY_EXTEND_IMAGE): a directory with a
   # Dockerfile, built as a layer on top of the usecase's image
   # (sbx_build_images). It is a build input the host builds with network, so
   # it is kept apart from the workdir, where the agent writes.
-  local layer_var="SBX_EXTEND_${SBX_COMMAND^^}_IMAGE"
+  local layer_var="SBX_${SBX_COMMAND^^}_EXTEND_IMAGE" old_var="SBX_EXTEND_${SBX_COMMAND^^}_IMAGE"
+  # The old name is refused, not ignored: the session would quietly run
+  # without its layer.
+  if [[ -n "${!old_var:-}" ]]; then
+    echo "error: $old_var is renamed $layer_var (env/.env)." >&2
+    exit 1
+  fi
   if [[ -n "${!layer_var:-}" ]]; then
     if [[ ! -f "${!layer_var}/Dockerfile" ]]; then
       echo "error: $layer_var: no Dockerfile in ${!layer_var}" >&2

@@ -85,7 +85,7 @@ assert_ok "init on an empty HOME" init
 assert_eq "seeded on an empty HOME"        baked "$(cat "$ST/node_modules/pi-subagents/index.js" 2>/dev/null)"
 
 # pi's system prompt: a SYSTEM.md in the image's pi directory (e.g. from
-# SBX_EXTEND_CODE_IMAGE / SBX_EXTEND_SECURITY_IMAGE) replaces pi's own. pi
+# SBX_CODE_EXTEND_IMAGE / SBX_SECURITY_EXTEND_IMAGE) replaces pi's own. pi
 # reads it only from $HOME/.pi/agent, which the agent controls between runs: every
 # run installs the image's copy, replacing what is there (a planted symlink
 # is replaced, not followed). Without one in the image, HOME's is kept.

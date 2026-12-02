@@ -613,7 +613,7 @@ run_main --rebuild true
 assert_ok     "CA: images are rebuilt"             find_call B build -t 'harrbjorn/code:latest'
 assert_fails  "CA: no CA, no secret"               find_call B build --secret '.*'
 
-# ------------------------------- extending the image (SBX_EXTEND_CODE_IMAGE)
+# ------------------------------- extending the image (SBX_CODE_EXTEND_IMAGE)
 # A directory with a Dockerfile (ARG BASE, FROM ${BASE}) built on top of the
 # usecase's image and run instead of it. Built every session: the layer
 # cache keeps an unchanged layer cheap, and a changed layer or a rebuilt
@@ -621,8 +621,8 @@ assert_fails  "CA: no CA, no secret"               find_call B build --secret '.
 # network), so it may not lie inside the workdir, nor the workdir inside it.
 LY="$T_TMP/layer"; mkdir -p "$LY"; printf 'ARG BASE\nFROM ${BASE}\n' > "$LY/Dockerfile"
 run_main true
-assert_fails  "layer: none without SBX_EXTEND_CODE_IMAGE" find_call B build -t '.*-extended:latest'
-SBX_EXTEND_CODE_IMAGE="$LY" run_main true
+assert_fails  "layer: none without SBX_CODE_EXTEND_IMAGE" find_call B build -t '.*-extended:latest'
+SBX_CODE_EXTEND_IMAGE="$LY" run_main true
 sandbox_run SR
 assert_eq     "layer: exit 0"                      0 "$MAIN_RC"
 assert_ok     "layer: built although it exists"    find_call B build -t 'harrbjorn/code-extended:latest'
@@ -632,31 +632,37 @@ assert_tail   "layer: from the layer directory"    B "$LY"
 assert_fails  "layer: the base is not rebuilt"     find_call B build -t 'harrbjorn/code:latest'
 assert_tail   "layer: the sandbox runs the layer"  SR harrbjorn/code-extended:latest true
 assert_match  "layer: logged"                      "image=harrbjorn/code-extended:latest" "$MAIN_OUT"
-SBX_EXTEND_CODE_IMAGE="$LY" run_main --rebuild --ca-cert "$T_TMP/ca1.pem" true
+SBX_CODE_EXTEND_IMAGE="$LY" run_main --rebuild --ca-cert "$T_TMP/ca1.pem" true
 find_call B build -t 'harrbjorn/code:latest'; base_at=$CALL_AT
 find_call B build -t 'harrbjorn/code-extended:latest'
 assert_eq     "layer: built after the base"        1 "$(( CALL_AT > base_at ))"
 assert_opt    "layer: built with the CA secret"    B --secret 'id=sbx_ca,src=.+'
-echo "SBX_EXTEND_CODE_IMAGE=$LY" > "$HR/.env"
+echo "SBX_CODE_EXTEND_IMAGE=$LY" > "$HR/.env"
 run_main true
 rm -f "$HR/.env"
 assert_ok     "layer: from .env"                   find_call B build -t 'harrbjorn/code-extended:latest'
 
-SBX_EXTEND_CODE_IMAGE="$T_TMP/no-such-layer" run_main true
+SBX_CODE_EXTEND_IMAGE="$T_TMP/no-such-layer" run_main true
 assert_ne      "layer: missing: refused"           0 "$MAIN_RC"
-assert_match   "layer: missing: message"           "SBX_EXTEND_CODE_IMAGE: no Dockerfile in $T_TMP/no-such-layer" "$MAIN_ERR"
+assert_match   "layer: missing: message"           "SBX_CODE_EXTEND_IMAGE: no Dockerfile in $T_TMP/no-such-layer" "$MAIN_ERR"
 assert_no_call "layer: missing: nothing created"   network create
 mkdir -p "$HH/proj/layer"; cp "$LY/Dockerfile" "$HH/proj/layer/"
-SBX_EXTEND_CODE_IMAGE="$HH/proj/layer" run_main true
+SBX_CODE_EXTEND_IMAGE="$HH/proj/layer" run_main true
 assert_ne      "layer: inside the workdir: refused" 0 "$MAIN_RC"
-assert_match   "layer: inside the workdir: message" 'SBX_EXTEND_CODE_IMAGE: .* the workdir' "$MAIN_ERR"
+assert_match   "layer: inside the workdir: message" 'SBX_CODE_EXTEND_IMAGE: .* the workdir' "$MAIN_ERR"
 assert_no_call "layer: inside the workdir: nothing created" network create
 rm -rf "$HH/proj/layer"
 mkdir -p "$LY/proj"
-SBX_EXTEND_CODE_IMAGE="$LY" run_main -w "$LY/proj" true
+SBX_CODE_EXTEND_IMAGE="$LY" run_main -w "$LY/proj" true
 assert_ne      "layer: around the workdir: refused" 0 "$MAIN_RC"
-assert_match   "layer: around the workdir: message" 'SBX_EXTEND_CODE_IMAGE: .* the workdir' "$MAIN_ERR"
+assert_match   "layer: around the workdir: message" 'SBX_CODE_EXTEND_IMAGE: .* the workdir' "$MAIN_ERR"
 rmdir "$LY/proj"
+# The old name (SBX_EXTEND_CODE_IMAGE) is refused, not ignored: the session
+# would otherwise quietly run without its layer.
+SBX_EXTEND_CODE_IMAGE="$LY" run_main true
+assert_ne      "layer: old name: refused"          0 "$MAIN_RC"
+assert_match   "layer: old name: the new name"     'SBX_EXTEND_CODE_IMAGE.*SBX_CODE_EXTEND_IMAGE' "$MAIN_ERR"
+assert_no_call "layer: old name: nothing created"  network create
 
 FAKE_PODMAN_SANDBOX_RC=4 run_main --work rw true
 assert_eq     "no overlay: the exit status is kept" 4 "$MAIN_RC"

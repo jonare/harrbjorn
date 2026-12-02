@@ -65,19 +65,19 @@ run_cli security true
 pentest_run SR
 assert_opt   "security: .env.example keeps the preset" SR --pids-limit 2048
 rm -f "$HR/.env"
-# Each usecase extends its own image: SBX_EXTEND_SECURITY_IMAGE the pentest
-# image (security), SBX_EXTEND_CODE_IMAGE the code image; neither reaches
+# Each usecase extends its own image: SBX_SECURITY_EXTEND_IMAGE the pentest
+# image (security), SBX_CODE_EXTEND_IMAGE the code image; neither reaches
 # the other.
 LY="$T_TMP/layer"; mkdir -p "$LY"; printf 'ARG BASE\nFROM ${BASE}\n' > "$LY/Dockerfile"
-SBX_EXTEND_SECURITY_IMAGE="$LY" run_cli security true
+SBX_SECURITY_EXTEND_IMAGE="$LY" run_cli security true
 pentest_run SR
 find_call B build -t 'harrbjorn/pentest-extended:latest'
 assert_opt   "security: its layer on the pentest image" B --build-arg 'BASE=harrbjorn/pentest:latest'
 assert_tail  "security: runs its layer"              SR harrbjorn/pentest-extended:latest true
-SBX_EXTEND_SECURITY_IMAGE="$LY" run_cli code true
+SBX_SECURITY_EXTEND_IMAGE="$LY" run_cli code true
 sandbox_run SR
 assert_tail  "code: not the security layer"          SR harrbjorn/code:latest true
-SBX_EXTEND_CODE_IMAGE="$LY" run_cli security true
+SBX_CODE_EXTEND_IMAGE="$LY" run_cli security true
 pentest_run SR
 assert_tail  "security: not the code layer"          SR harrbjorn/pentest:latest true
 # Each usecase can have its own model in .env: SBX_CODE_MODEL_* for code,
@@ -165,6 +165,10 @@ for u in code security; do
 done
 for f in harrbjorn README.md .env.example; do
   assert_no_match "$f: no removed flags"             "$removed" "$(cat "$T_REPO/$f")"
+done
+# Renamed settings: the old names appear nowhere a user reads.
+for f in README.md .env.example CLAUDE.md; do
+  assert_no_match "$f: no old setting names"         'SBX_EXTEND_(CODE|SECURITY)_IMAGE' "$(cat "$T_REPO/$f")"
 done
 
 t_summary
