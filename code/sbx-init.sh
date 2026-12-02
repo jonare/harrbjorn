@@ -112,11 +112,14 @@ if base_url and model:
 # — otherwise pi's `npm install` against the store could resolve a baked
 # package to something else. The agent's own packages are kept.
 # SBX_PI_BAKED_STORE overrides the baked store's path (tests only).
-def replace_tree(src, dst):
+def clear(dst):
     if os.path.islink(dst) or os.path.isfile(dst):
         os.unlink(dst)
     elif os.path.isdir(dst):
         shutil.rmtree(dst)
+
+def replace_tree(src, dst):
+    clear(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copytree(src, dst, symlinks=True)
 
@@ -173,6 +176,21 @@ if os.path.isdir(ext_nm) and os.listdir(ext_nm):
         if spec not in pkgs:
             pkgs.append(spec)
     with open(ps, "w") as f: json.dump(psd, f, indent=2)
+
+# ---------------------------------------------------- pi system prompt
+# A SYSTEM.md in the image's pi directory (put there by a layer:
+# SBX_CODE_LAYER / SBX_SECURITY_LAYER) replaces pi's system prompt. pi reads
+# it only from $HOME/.pi/agent, which is agent-controlled between runs, so
+# every run installs the image's copy afresh: whatever is in its place (an
+# edited copy, a symlink, a directory) is removed first, never followed.
+# Without one in the image, $HOME is left as it is.
+# SBX_PI_BAKED_DIR overrides the image's pi directory (tests only).
+prompt = os.path.join(os.environ.get("SBX_PI_BAKED_DIR", "/usr/local/share/pi/agent"), "SYSTEM.md")
+if os.path.isfile(prompt):
+    dst = os.path.join(home, ".pi", "agent", "SYSTEM.md")
+    clear(dst)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(prompt, dst)
 PYEOF
 
 # ------------------------------------------------ CA bundle (--ca-cert, -p)

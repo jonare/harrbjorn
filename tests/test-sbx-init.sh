@@ -84,6 +84,31 @@ rm -rf "$H"; mkdir -p "$H"
 assert_ok "init on an empty HOME" init
 assert_eq "seeded on an empty HOME"        baked "$(cat "$ST/node_modules/pi-subagents/index.js" 2>/dev/null)"
 
+# pi's system prompt: a SYSTEM.md in the image's pi directory (e.g. from a
+# layer, SBX_CODE_LAYER/SBX_SECURITY_LAYER) replaces pi's own. pi reads it
+# only from $HOME/.pi/agent, which the agent controls between runs: every
+# run installs the image's copy, replacing what is there (a planted symlink
+# is replaced, not followed). Without one in the image, HOME's is kept.
+PD="$T_TMP/pi-dir"; PS="$H/.pi/agent/SYSTEM.md"; mkdir -p "$PD"
+prompt_init() { HOME="$H" SBX_PI_BAKED_STORE="$B" SBX_PI_BAKED_DIR="$PD" sh "$T_REPO/code/sbx-init.sh" true; }
+rm -rf "$PS"; prompt_init
+if [[ -e "$PS" ]]; then bad "prompt: none in the image, none installed" "exists"; else ok "prompt: none in the image, none installed"; fi
+echo own > "$PS"; prompt_init
+assert_eq "prompt: none in the image, HOME's kept"     own "$(cat "$PS")"
+echo image-prompt > "$PD/SYSTEM.md"
+prompt_init
+assert_eq "prompt: the image's replaces HOME's"        image-prompt "$(cat "$PS")"
+echo edited > "$PS"; prompt_init
+assert_eq "prompt: an edited copy is restored"         image-prompt "$(cat "$PS")"
+rm -f "$PS"; ln -s "$T_TMP/elsewhere/planted.md" "$PS"; prompt_init
+if [[ -L "$PS" ]]; then bad "prompt: a planted symlink is replaced" "still a symlink"; else ok "prompt: a planted symlink is replaced"; fi
+if [[ -e "$T_TMP/elsewhere/planted.md" ]]; then bad "prompt: the symlink is not followed" "target written"; else ok "prompt: the symlink is not followed"; fi
+assert_eq "prompt: installed in its place"             image-prompt "$(cat "$PS" 2>/dev/null)"
+rm -f "$PS"; mkdir -p "$PS/sub"; prompt_init
+assert_eq "prompt: a directory in its place is replaced" image-prompt "$(cat "$PS" 2>/dev/null)"
+rm -rf "$H/.pi"; prompt_init
+assert_eq "prompt: installed on an empty HOME"         image-prompt "$(cat "$PS" 2>/dev/null)"
+
 # Extra CA from the host (SBX_EXTRA_CA_PEM, from --ca-cert/SBX_CA_CERTS): one
 # combined bundle (system store + CA) in $HOME, and the tools' CA variables
 # point at it. Without a CA nothing is touched.

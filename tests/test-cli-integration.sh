@@ -209,4 +209,18 @@ assert_eq    "security: exit 0"                          0 "$RC"
 assert_match "security: the pentest image"               '>> sandbox \[pentest\]: image=harrbjorn/pentest:latest' "$OUT"
 assert_eq    "security: pentest tools"                   yes "$(val nmap)"
 
+# ---- your own image layer: pi's system prompt ---------------------------------------------
+# A layer (SBX_SECURITY_LAYER) built on top of the pentest image: its
+# SYSTEM.md lands where pi reads it, and the pentest tools are still there.
+LY="$T_TMP/layer"; mkdir -p "$LY"
+printf 'ARG BASE\nFROM ${BASE}\nCOPY SYSTEM.md /usr/local/share/pi/agent/SYSTEM.md\n' > "$LY/Dockerfile"
+echo "layer-prompt-$$" > "$LY/SYSTEM.md"
+SBX_SECURITY_LAYER="$LY" hb security --work none \
+  sh -c 'echo "prompt=$(cat ~/.pi/agent/SYSTEM.md)"; command -v nmap >/dev/null && echo nmap=yes'
+assert_eq    "layer: exit 0"                             0 "$RC"
+assert_match "layer: runs the layer image"               '>> sandbox \[pentest\]: image=harrbjorn/pentest-layer:latest' "$OUT"
+assert_eq    "layer: pi's system prompt installed"       "layer-prompt-$$" "$(val prompt)"
+assert_eq    "layer: on top of the pentest image"        yes "$(val nmap)"
+podman rmi harrbjorn/pentest-layer:latest >/dev/null 2>&1
+
 t_summary

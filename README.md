@@ -61,6 +61,27 @@ calls.
 Claude Code has no model configured: log in during the session and open
 `--net @anthropic`.
 
+### Your own image layer
+
+To add tools or files to the image without changing the repo, point
+`SBX_CODE_LAYER` or `SBX_SECURITY_LAYER` (in `.env` or the environment) at a
+directory with a Dockerfile:
+
+```dockerfile
+ARG BASE
+FROM ${BASE}
+COPY SYSTEM.md /usr/local/share/pi/agent/SYSTEM.md
+```
+
+harrbjorn builds it on top of the usecase's image at every start (cached
+when nothing has changed) and runs the result. `RUN` steps run as `agent`;
+use `USER root` to install packages. The directory is a build input, so it
+must not lie inside the workdir, or the workdir inside it.
+
+A `SYSTEM.md` in `/usr/local/share/pi/agent/` replaces pi's system prompt.
+It is copied into the session's HOME at every start, so a change the agent
+makes to it lasts only until the next one.
+
 ## Usage
 
 ```
@@ -98,6 +119,7 @@ Other settings in `.env` (documented in `.env.example`):
 | `SBX_CA_CERTS` | | Colon-separated CA files, like `--ca-cert` |
 | `SBX_UPSTREAM_PORT` | `3129` | Upstream port for `-p` |
 | `SBX_KEEP_SESSIONS` | `10` | Sessions kept per workdir |
+| `SBX_CODE_LAYER`, `SBX_SECURITY_LAYER` | | Your own image layer, see [Your own image layer](#your-own-image-layer) |
 
 ## Network (`--net`)
 

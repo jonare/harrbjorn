@@ -12,12 +12,12 @@ sbx_main() {
   local RESUME=0 RESUME_ID="" LIST_SESSIONS=0
   local EXT_PROXY="" EXT_HOST="" EXT_PORT="" EXT_TARGET="" EXT_FROM_HOST=""
   # sbx_load_config
-  local MEMORY="" CPUS="" PIDS="" NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM=""
+  local MEMORY="" CPUS="" PIDS="" NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM="" LAYER=""
   # sbx_resolve_session, sbx_resolve_model, sbx_resolve_egress
   local SESSION_BASE="" SESSION_ID="" MODEL_ENV=() MODEL_URL="" MODEL_PORT=""
   local NET_ENTRIES=() HOST_PORTS=() NET_SETS=() OPEN_EGRESS=0 PROXY_TRUSTED="" CAPS="" RELAY_SPECS=() MODE_TAG=""
   # from sbx_preflight on
-  local S="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" SANDBOX_ARGS=() rc=0
+  local S="" IMAGE="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" SANDBOX_ARGS=() rc=0
 
   sbx_parse_args "$@"
   sbx_load_config
@@ -145,9 +145,9 @@ sbx_parse_args() {
   fi
 }
 
-# sbx_load_config — .env and the settings. Reads EXT_PROXY and CA_FILES.
-# Sets MEMORY, CPUS, PIDS, NOFILE, LOCALE, RUNTIME, UPSTREAM_PORT,
-# KEEP_SESSIONS and CA_PEM (every extra CA, as PEM).
+# sbx_load_config — .env and the settings. Reads EXT_PROXY, CA_FILES and
+# WORKDIR_ABS. Sets MEMORY, CPUS, PIDS, NOFILE, LOCALE, RUNTIME,
+# UPSTREAM_PORT, KEEP_SESSIONS, CA_PEM (every extra CA, as PEM) and LAYER.
 sbx_load_config() {
   # Settings come from the environment (also the CLI's presets, such as
   # SBX_PIDS for security) and .env; .env wins, and the defaults here fill in
@@ -185,6 +185,25 @@ sbx_load_config() {
   if [[ ! "$KEEP_SESSIONS" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: SBX_KEEP_SESSIONS must be a positive integer (got '$KEEP_SESSIONS')." >&2
     exit 1
+  fi
+  # The usecase's image layer, SBX_<COMMAND>_LAYER (SBX_CODE_LAYER,
+  # SBX_SECURITY_LAYER): a directory with a Dockerfile, built on top of the
+  # usecase's image (sbx_build_images). It is a build input the host builds
+  # with network, so it is kept apart from the workdir, where the agent writes.
+  local layer_var="SBX_${SBX_COMMAND^^}_LAYER"
+  if [[ -n "${!layer_var:-}" ]]; then
+    if [[ ! -f "${!layer_var}/Dockerfile" ]]; then
+      echo "error: $layer_var: no Dockerfile in ${!layer_var}" >&2
+      exit 1
+    fi
+    LAYER="$(realpath -- "${!layer_var}")"
+    if _sbx_under "$LAYER" "$WORKDIR_ABS"; then
+      echo "error: $layer_var: $LAYER lies inside the workdir ($WORKDIR_ABS), where the agent writes; keep the layer outside it." >&2
+      exit 1
+    elif _sbx_under "$WORKDIR_ABS" "$LAYER"; then
+      echo "error: $layer_var: $LAYER contains the workdir ($WORKDIR_ABS), where the agent writes; keep the layer outside it." >&2
+      exit 1
+    fi
   fi
   # Extra CAs: SBX_CA_CERTS (colon-separated) + --ca-cert, e.g. the root of a
   # TLS-inspecting middlebox. For the image builds (sbx_build_image) and the
@@ -362,7 +381,9 @@ sbx_preflight() {
 }
 
 # sbx_build_images — the session's images, built when missing (all of them
-# with --rebuild). Reads S, CA_PEM, REBUILD and EXT_PROXY. The extra CAs go
+# with --rebuild); the usecase's layer (LAYER) on top of its image every
+# session. Reads S, CA_PEM, REBUILD, LAYER and EXT_PROXY. Sets IMAGE, the
+# image the sandbox runs: the layer's, else the usecase's. The extra CAs go
 # to the builds in BUILD_CA, removed again right after.
 sbx_build_images() {
   if [[ -n "$CA_PEM" ]]; then
@@ -375,6 +396,11 @@ sbx_build_images() {
     sbx_build_image harrbjorn/code:latest code "$REBUILD" "$BUILD_CA"
   fi
   sbx_build_image "$SBX_IMAGE" "$SBX_CONTEXT" "$REBUILD" "$BUILD_CA"
+  IMAGE="$SBX_IMAGE"
+  if [[ -n "$LAYER" ]]; then
+    IMAGE="${SBX_IMAGE%:*}-layer:latest"
+    sbx_build_layer "$IMAGE" "$SBX_IMAGE" "$LAYER" "$BUILD_CA"
+  fi
   # Smokescreen always (with -p as the external proxy's upstream); the relay
   # only with -p.
   sbx_build_image harrbjorn/sbx-proxy:latest proxy "$REBUILD" "$BUILD_CA"
@@ -487,8 +513,8 @@ sbx_prepare_home() {
 # sbx_sandbox_args — the sandbox's `podman run` arguments, without side
 # effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
 # EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, AGENT_HOME,
-# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, RUNTIME, NOFILE and CMD.
-# Sets SANDBOX_ARGS.
+# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, RUNTIME, NOFILE, IMAGE and
+# CMD. Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
   local t=-i rec mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
@@ -526,17 +552,17 @@ sbx_sandbox_args() {
     --cap-drop ALL --security-opt no-new-privileges:true
     --pids-limit "$PIDS" --memory "$MEMORY" --cpus "$CPUS"
     "${limits[@]}"
-    "$SBX_IMAGE" "${CMD[@]}"
+    "$IMAGE" "${CMD[@]}"
   )
 }
 
 # sbx_run_sandbox — run the sandbox and return its exit status. Reads
-# SANDBOX_ARGS, MODEL_ENV and CA_PEM, and for the log line WORKDIR_ABS, WORK,
-# AGENT_HOME, CMD and MODE_TAG. MODEL_ENV and the extra CAs are exported in
+# SANDBOX_ARGS, MODEL_ENV and CA_PEM, and for the log line IMAGE,
+# WORKDIR_ABS, WORK, AGENT_HOME, CMD and MODE_TAG. MODEL_ENV and the extra CAs are exported in
 # a subshell, into this podman process only (the subshell resets the traps,
 # so the session cleanup still runs once, in sbx_main's shell).
 sbx_run_sandbox() {
-  echo ">> sandbox [$SBX_USECASE]: image=$SBX_IMAGE workdir=$WORKDIR_ABS work=$WORK agent_home=$AGENT_HOME cmd=${CMD[*]}${MODE_TAG}"
+  echo ">> sandbox [$SBX_USECASE]: image=$IMAGE workdir=$WORKDIR_ABS work=$WORK agent_home=$AGENT_HOME cmd=${CMD[*]}${MODE_TAG}"
   (
     if (( ${#MODEL_ENV[@]} )); then export "${MODEL_ENV[@]}"; fi
     if [[ -n "$CA_PEM" ]]; then export SBX_EXTRA_CA_PEM="$CA_PEM"; fi
