@@ -75,3 +75,18 @@ test first (red) and then locked in (green).
 
 Create a branch and do the work there. You do not merge to main — the user
 decides when to merge.
+
+## Public repository
+
+The repo is public: everything pushed is published at once and cannot be
+taken back. That covers file contents, commit messages, author/committer
+identity, branch names and PR/issue text.
+
+- No internal or personal info: hostnames, URLs, IPs, names, usernames,
+  local paths, tokens or keys. Describe environments generically; use
+  `example.com` and `192.0.2.0/24` in tests and docs.
+- Check the commit identity (`git config user.email`) before committing.
+- Stage files by name, never `git add -A` / `git add .`; untracked notes stay
+  local.
+- Before a push, review `git log` and `git diff` against `origin/main` for
+  the above.
