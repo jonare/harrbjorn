@@ -63,11 +63,21 @@ if [[ ! -e "$W/link-parent/.git" && -L "$W/link-parent/.git.harrbjorn-S2" ]]; th
 if [[ -d "$W/sub/.git" && -d "$W/.git" && -f "$W/mod/.git" ]]; then ok "rename: covered ones untouched"; else bad "rename: covered ones untouched" "gone"; fi
 assert_eq       "rename: nothing left to report"      "" "$(cd "$W" && SBX_NEW_GIT=warn sbx_new_git "$W" S3 "${known[@]}" 2>&1)"
 
-# A rename that fails (here: the parent is read-only) is a loud warning.
-mkdir -p "$W/ro/.git"; chmod 0555 "$W/ro"
+# A parent without write permission (the agent's chmod) does not stop the
+# rename: the host user owns it, so harrbjorn adds u+w for the rename and
+# puts the mode back.
+mkdir -p "$W/ro/.git"; chmod 0500 "$W/ro"
 out="$(SBX_NEW_GIT=rename sbx_new_git "$W" S4 "${known[@]}" 2>&1)"
-chmod 0755 "$W/ro"
-assert_match    "rename: a failure is a warning"      "warn: git: could not rename $W/ro/\.git" "$out"
+mode="$(stat -c %a "$W/ro")"; chmod 0755 "$W/ro"
+if [[ ! -e "$W/ro/.git" && -d "$W/ro/.git.harrbjorn-S4" ]]; then ok "rename: a read-only parent"; else bad "rename: a read-only parent" "$(ls -a "$W/ro"); $out"; fi
+assert_eq       "rename: the parent's mode put back"  500 "$mode"
+assert_no_match "rename: no failure"                  'could not rename' "$out"
+
+# A rename that still fails is a loud warning.
+mkdir -p "$W/ro2/.git"
+out="$(mv() { return 1; }; SBX_NEW_GIT=rename sbx_new_git "$W" S7 "${known[@]}" ro/.git.harrbjorn-S4 2>&1)"
+assert_match    "rename: a failure is a warning"      "warn: git: could not rename $W/ro2/\.git" "$out"
+rm -rf "$W/ro2"
 
 # A directory find cannot read (git can still pass through it to a .git
 # below) is not searched in silence.

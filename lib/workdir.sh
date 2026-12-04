@@ -111,10 +111,12 @@ sbx_git_covered() {
 # covered ones) was made by the agent. With SBX_NEW_GIT=rename (the
 # security usecase) each is renamed to .git.harrbjorn-TAG (with .N when
 # that is taken), so git no longer finds it; otherwise (code) a warning
-# lists them. The sandbox has exited, so it cannot plant them again. Names
-# are agent-chosen and shown with sbx_visible.
+# lists them. The sandbox has exited, so it cannot plant them again. A
+# parent the agent made read-only gets u+w for the rename (the host user
+# owns it) and its mode back afterwards. Names are agent-chosen and shown
+# with sbx_visible.
 sbx_new_git() {
-  local dir="$1" tag="$2" rel to n new=()
+  local dir="$1" tag="$2" rel to n parent mode new=()
   shift 2
   local -A known=()
   for rel in "$@"; do known["$rel"]=1; done
@@ -137,11 +139,16 @@ sbx_new_git() {
     while [[ -e "$dir/${rel%.git}$to" || -L "$dir/${rel%.git}$to" ]]; do
       to=".git.harrbjorn-$tag.$((++n))"
     done
-    if mv -T -- "$dir/$rel" "$dir/${rel%.git}$to" 2>/dev/null; then
+    parent="$dir/${rel%.git}" mode=""
+    if [[ ! -w "$parent" ]]; then
+      mode="$(stat -c %a -- "$parent")" && chmod u+w -- "$parent" 2>/dev/null || mode=""
+    fi
+    if mv -T -- "$dir/$rel" "$parent$to" 2>/dev/null; then
       printf '     %s -> %s\n' "$(sbx_visible "$dir/$rel")" "$to" >&2
     else
       printf 'warn: git: could not rename %s; remove it before running git there\n' "$(sbx_visible "$dir/$rel")" >&2
     fi
+    if [[ -n "$mode" ]]; then chmod "$mode" -- "$parent" 2>/dev/null || true; fi
   done
 }
 
