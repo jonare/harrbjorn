@@ -132,6 +132,13 @@ assert_match "overlay: patch has the new file"           'added\.txt' "$(cat "$P
 assert_no_match "overlay: patch leaves .git out"         '\.git/HEAD' "$(cat "$PATCH" 2>/dev/null)"
 assert_match "overlay: says how to apply"                "apply: +git -C .* apply .*$SID\.patch" "$ERR"
 assert_ok    "overlay: the patch applies"                git -C "$WD" apply --check "$PATCH"
+# A nested repository without a commit does not stop the patch (git add
+# would fail on it); it is left out.
+hb code sh -c 'mkdir -p n/.git/objects n/.git/refs; echo "ref: refs/heads/main" > n/.git/HEAD; echo in-n > n/x; echo newer > f.txt'
+assert_eq    "overlay: nested repo without a commit: exit 0" 0 "$RC"
+PATCH="$R/.sandbox/overlay/$SID.patch"
+assert_match "overlay: nested repo: the rest in the patch" $'\n''\+newer' "$(cat "$PATCH" 2>/dev/null)"
+assert_no_match "overlay: nested repo: left out"         '(^|/)n/' "$(git -C / apply --numstat "$PATCH" 2>/dev/null | cut -f3)"
 
 # ---- workdir: ro and none ---------------------------------------------------------
 WRITE='touch /work/x 2>/dev/null && echo work=rw || echo work=ro; echo "files=$(ls -A /work | wc -l)"; echo result > /out/r.txt'
@@ -161,6 +168,25 @@ hb code --work rw+git sh -c "$RW"
 assert_eq    "work rw+git: .git writable"                rw "$(val git)"
 assert_match "work rw+git: warns"                        'warn: --work rw\+git' "$ERR"
 echo ref > "$WD/.git/HEAD"; rm -f "$WD/rw.txt"
+# Nested repositories and .git files are read-only too; a .git the agent
+# creates is a warning afterwards (code) or renamed (security).
+mkdir -p "$WD/sub/.git" "$WD/mod"; echo ref > "$WD/sub/.git/HEAD"; echo 'gitdir: ../.git' > "$WD/mod/.git"
+NESTED='echo planted > /work/sub/.git/HEAD 2>/dev/null && echo sub=rw || echo sub=ro
+echo "gitdir: /tmp" > /work/mod/.git 2>/dev/null && echo mod=rw || echo mod=ro
+mkdir -p /work/new/.git && echo "[core]" > /work/new/.git/config'
+hb code --work rw sh -c "$NESTED"
+assert_eq    "work rw: exit 0 (nested)"                  0 "$RC"
+assert_eq    "work rw: a nested .git read-only"          ro "$(val sub)"
+assert_eq    "work rw: a .git file read-only"            ro "$(val mod)"
+assert_eq    "work rw: the nested .git untouched"        ref "$(cat "$WD/sub/.git/HEAD")"
+assert_match "work rw: code warns about the new .git"    "warn: git: the agent created .git entries.*"$'\n'".*$WD/new/\.git" "$ERR"
+if [[ -d "$WD/new/.git" ]]; then ok "work rw: code leaves it"; else bad "work rw: code leaves it" "gone"; fi
+rm -rf "$WD/new"
+hb security --work rw sh -c "$NESTED"
+assert_eq    "work rw: security: exit 0"                 0 "$RC"
+assert_match "work rw: security renames the new .git"    '>> git: .*renamed' "$ERR"
+if [[ ! -e "$WD/new/.git" && -f "$WD/new/.git.harrbjorn-$SID/config" ]]; then ok "work rw: security: git no longer finds it"; else bad "work rw: security: git no longer finds it" "$(ls -a "$WD/new" 2>&1)"; fi
+rm -rf "$WD/new" "$WD/sub" "$WD/mod"
 
 # ---- sessions: --resume with more capabilities ----------------------------------------
 hb code true

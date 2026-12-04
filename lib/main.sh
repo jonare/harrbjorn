@@ -17,7 +17,7 @@ sbx_main() {
   local SESSION_BASE="" SESSION_ID="" MODEL_ENV=() MODEL_URL="" MODEL_PORT=""
   local NET_ENTRIES=() HOST_PORTS=() NET_SETS=() OPEN_EGRESS=0 PROXY_TRUSTED="" CAPS="" RELAY_SPECS=() MODE_TAG=""
   # from sbx_preflight on
-  local S="" IMAGE="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" SANDBOX_ARGS=() rc=0
+  local S="" IMAGE="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" GIT_COVERED=() SANDBOX_ARGS=() rc=0
 
   sbx_parse_args "$@"
   sbx_load_config
@@ -476,7 +476,8 @@ sbx_start_egress() {
 # sbx_prepare_home — the session's directories on the host. Reads S,
 # SESSION_BASE, CAPS, KEEP_SESSIONS, RESUME, WORK and WORKDIR_ABS. Sets
 # SESSION_ID (for a new session), AGENT_HOME, and OVL_DIR + OVL_PENDING
-# (--work overlay) or OUT_DIR (--work ro and none).
+# (--work overlay), OUT_DIR (--work ro and none) or GIT_COVERED (--work
+# rw), and GIT_PENDING (rw, ro, none).
 #
 # Claude Code and pi keep their state in HOME (settings, transcripts,
 # caches). It lives on the host so a session can be resumed; the rest of the
@@ -527,6 +528,11 @@ sbx_prepare_home() {
       OUT_DIR="$STATE_DIR/out/$S"
       mkdir -p "$OUT_DIR"
       chmod 0700 "$OUT_DIR"
+      GIT_PENDING="$OUT_DIR"
+      ;;
+    rw)
+      _sbx_read0 GIT_COVERED < <(sbx_git_covered "$WORKDIR_ABS")
+      GIT_PENDING="$WORKDIR_ABS"
       ;;
     rw+git)
       if [[ -d "$WORKDIR_ABS/.git" && ! -L "$WORKDIR_ABS/.git" ]]; then
@@ -538,14 +544,14 @@ sbx_prepare_home() {
 
 # sbx_sandbox_args — the sandbox's `podman run` arguments, without side
 # effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
-# EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, AGENT_HOME,
+# EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, GIT_COVERED, AGENT_HOME,
 # MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, RUNTIME, NOFILE, IMAGE and
 # CMD. Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
   local t=-i rec mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
   [[ -t 0 && -t 1 ]] && t=-it
-  _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR")
+  _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR" ${GIT_COVERED[@]+"${GIT_COVERED[@]}"})
   _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$NOFILE")
   if [[ -n "$EXT_PROXY" ]]; then
     _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
@@ -615,9 +621,11 @@ sbx_term_restore() {
 
 # sbx_finish RC — after the sandbox: where its output ends, how to resume
 # the session, the overlay's patch (sbx_overlay_finish) or what the agent
-# left in /out (sbx_out_finish). Reads SESSION_ID, WORK, RUNTIME, OVL_DIR,
-# WORKDIR_ABS, S and OUT_DIR. Returns RC, the sandbox's exit status, or 1
-# when the agent succeeded but its patch could not be built.
+# left in /out (sbx_out_finish), and the .git entries it created in the
+# workdir (rw) or /out (sbx_new_git). Reads SESSION_ID, WORK, RUNTIME,
+# OVL_DIR, WORKDIR_ABS, S, OUT_DIR and GIT_COVERED; clears GIT_PENDING.
+# Returns RC, the sandbox's exit status, or 1 when the agent succeeded but
+# its patch could not be built.
 sbx_finish() {
   local rc="$1"
   echo ">> sandbox exited (status $rc)" >&2
@@ -626,6 +634,13 @@ sbx_finish() {
     sbx_overlay_finish "$RUNTIME" "$OVL_DIR" "$WORKDIR_ABS" "$STATE_DIR/overlay/$S.patch" \
       || { (( rc )) || rc=1; }
   fi
-  if [[ -n "$OUT_DIR" ]]; then sbx_out_finish "$OUT_DIR"; fi
+  if [[ "$WORK" == rw ]]; then
+    sbx_new_git "$WORKDIR_ABS" "$S" ${GIT_COVERED[@]+"${GIT_COVERED[@]}"}
+  fi
+  if [[ -n "$OUT_DIR" ]]; then
+    sbx_new_git "$OUT_DIR" "$S"
+    sbx_out_finish "$OUT_DIR"
+  fi
+  GIT_PENDING=""
   return "$rc"
 }

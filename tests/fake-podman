@@ -20,6 +20,9 @@
 #    `-v DIR:/out:z` (--work ro/none) creates DIR/NAME
 #  - FAKE_PODMAN_SANDBOX_RC: exit status of the sandbox run (`run --rm`
 #    with `--name sbx-...`)
+#  - FAKE_PODMAN_SANDBOX_DO=SCRIPT: the sandbox run runs `bash -c SCRIPT _
+#    OUT` on the host, OUT the /out directory (--work ro/none) or empty —
+#    what the agent writes during the session
 #  - `build --secret id=ID,src=FILE`: FILE is copied to
 #    $FAKE_PODMAN_LOG.secret-ID (the build CA is removed after the build)
 #  - FAKE_PODMAN_PS / FAKE_PODMAN_NETS: names printed by `ps` / `network ls`
@@ -80,6 +83,14 @@ case "$1" in
   logs)    if [[ -n "${FAKE_PODMAN_LOGS:-}" ]]; then cat "$FAKE_PODMAN_LOGS"; else echo "log-of ${*: -1}"; fi ;;
 esac
 if [[ "$1" == run ]] && (( rm && named )); then
+  if [[ -n "${FAKE_PODMAN_SANDBOX_DO:-}" ]]; then
+    out="" prev=""
+    for a in "$@"; do
+      [[ "$prev" == -v && "$a" == *:/out:z ]] && out="${a%%:*}"
+      prev="$a"
+    done
+    bash -c "$FAKE_PODMAN_SANDBOX_DO" _ "$out"
+  fi
   exit "${FAKE_PODMAN_SANDBOX_RC:-0}"
 fi
 exit 0

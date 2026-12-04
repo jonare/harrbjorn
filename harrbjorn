@@ -43,6 +43,8 @@ COMPLETION
 case "$1" in
   code)
     SBX_USECASE=code SBX_IMAGE=harrbjorn/code:latest SBX_CONTEXT=code SBX_COMMAND=code
+    # A .git the agent creates in the host's files: a warning afterwards.
+    SBX_NEW_GIT=warn
     SBX_EXAMPLES='  harrbjorn code claude                         # interactive Claude Code
   harrbjorn code pi -p "Fix the failing tests"  # one-shot run
   harrbjorn code --net @dev --work rw claude    # package registries + GitHub, writable workdir
@@ -51,6 +53,8 @@ case "$1" in
     ;;
   security)
     SBX_USECASE=pentest SBX_IMAGE=harrbjorn/pentest:latest SBX_CONTEXT=pentest SBX_COMMAND=security
+    # ... renamed afterwards, so git on the host does not use it.
+    SBX_NEW_GIT=rename
     # nmap and parallel scanners fork many threads; the environment and .env win.
     SBX_PIDS="${SBX_PIDS:-2048}"
     SBX_EXAMPLES='  harrbjorn security --net 192.168.50.10:8080 pi -p "Test the target"

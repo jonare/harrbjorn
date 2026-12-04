@@ -195,7 +195,7 @@ characters in them escaped, so they do not reach your terminal.
 | `overlay` (default) | overlay; the workdir is untouched | as a patch in `.sandbox/overlay/<session>.patch` |
 | `ro` | read-only | in `/out` → `.sandbox/out/<session>/` |
 | `none` | empty | in `/out` → `.sandbox/out/<session>/` |
-| `rw` | writable; an existing top-level `.git` is read-only | directly in the workdir |
+| `rw` | writable; existing `.git` directories and files are read-only | directly in the workdir |
 | `rw+git` | writable, including `.git` | directly in the workdir |
 
 With `overlay`, a git patch is built after the session. harrbjorn prints
@@ -218,6 +218,18 @@ The host does not see the changes while the session runs. Files excluded
 by `.gitignore`, nested repositories and the agent's commits are not part
 of the patch. If the session is interrupted before the patch is built, the
 changes remain in `.sandbox/overlay/<session>/`.
+
+git on the host runs the config and hooks of the repository it finds, and
+shell prompts and IDEs run git on their own. A `.git` the agent creates is
+code the host runs. After a session with `rw`, `ro` or `none`, harrbjorn
+looks for `.git` entries the agent created in the workdir or in `/out`:
+`code` lists them, `security` renames them to `.git.harrbjorn-<session>`
+so git does not find them. Inspect one before renaming it back. During an
+`rw` session, a `.git` the agent creates works at once, so do not run git,
+or a prompt or IDE that does, in the workdir while the session runs.
+`rw+git` does none of this. git also uses a directory that looks like a
+bare repository when you are inside it; turn that off with
+`git config --global safe.bareRepository explicit`.
 
 The workdir cannot be `/`, `$HOME` or a directory above it, nor the
 harrbjorn repository. Anything else is accepted, including `~/.ssh`.
@@ -313,8 +325,8 @@ harrbjorn does **not** protect against:
 - **What the agent writes to the workdir.** The host later runs
   `Makefile`, scripts, `.envrc`, IDE tasks and git hooks. With `overlay`
   you read the patch first; with `rw` it lands directly in the workdir.
-  There, only an existing top-level `.git` is protected, not a `.git` the
-  agent creates elsewhere.
+  There, a `.git` the agent creates is only dealt with after the session
+  (see [Workdir](#workdir---work)).
 - **Project config.** Claude Code runs with `bypassPermissions`, so hooks
   and MCP servers in the project's `.claude/settings.json` run without
   asking.

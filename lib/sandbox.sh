@@ -11,6 +11,8 @@
 #                 the names of SBX_<COMMAND>_EXTEND_IMAGE and
 #                 SBX_<COMMAND>_MODEL_*
 #   SBX_EXAMPLES  its examples, for the help text (sbx_usage)
+#   SBX_NEW_GIT   warn|rename: what happens after the session to a .git the
+#                 agent created in the host's files (sbx_new_git)
 # Network and workdir are capabilities from the command line (--net,
 # --work), not from the usecase.
 #
@@ -45,6 +47,7 @@ SBX_IMAGE="${SBX_IMAGE:-harrbjorn/code:latest}"
 SBX_CONTEXT="${SBX_CONTEXT:-code}"
 SBX_COMMAND="${SBX_COMMAND:-code}"
 SBX_EXAMPLES="${SBX_EXAMPLES:-}"
+SBX_NEW_GIT="${SBX_NEW_GIT:-warn}"
 
 # Session resources: globals, because the EXIT trap (sbx_cleanup) runs after
 # sbx_main has returned. Who sets each, and what the trap does with it:
@@ -56,6 +59,7 @@ POLICY_DIR=""    # sbx_proxy_config — removes the directory
 RESOLV_CONF=""   # sbx_start_proxy — removes the file
 BUILD_CA=""      # sbx_build_images, with extra CAs — removes the file (cleared after the builds)
 OVL_PENDING=""   # sbx_prepare_home, --work overlay; cleared by sbx_overlay_finish — says where the agent's changes are
+GIT_PENDING=""   # sbx_prepare_home, --work rw/ro/none; cleared by sbx_finish — says that its new .git entries were not checked
 
 # The modules; each test file covers one (tests/).
 source "$SCRIPT_DIR/lib/net.sh"       # --net, set files, the model endpoint, URL helpers
@@ -104,6 +108,9 @@ sbx_cleanup() {
   [[ -n "$BUILD_CA" ]] && rm -f "$BUILD_CA"
   if [[ -n "$OVL_PENDING" ]]; then
     echo "warn: overlay: the session ended before the patch was built; the agent's changes are in $OVL_PENDING/up (remove with: podman unshare rm -rf $OVL_PENDING)" >&2
+  fi
+  if [[ -n "$GIT_PENDING" ]]; then
+    echo "warn: git: the session ended before the .git entries the agent may have created in $GIT_PENDING were checked; git run there on the host executes their config and hooks" >&2
   fi
   rm -rf "$POLICY_DIR"
 }

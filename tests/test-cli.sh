@@ -65,6 +65,16 @@ run_cli security true
 pentest_run SR
 assert_opt   "security: .env.example keeps the preset" SR --pids-limit 2048
 rm -f "$HR/.env"
+# A .git the agent creates in the host's files: code warns, security
+# renames it (sbx_new_git).
+FAKE_PODMAN_SANDBOX_DO="mkdir -p '$HH/proj/new/.git'" run_cli code --work rw true
+assert_match "code: a new .git is a warning"         "warn: git: the agent created .git entries" "$MAIN_ERR"
+if [[ -d "$HH/proj/new/.git" ]]; then ok "code: a new .git is kept"; else bad "code: a new .git is kept" "gone"; fi
+rm -rf "$HH/proj/new"
+FAKE_PODMAN_SANDBOX_DO="mkdir -p '$HH/proj/new/.git'" run_cli security --work rw true
+assert_match "security: a new .git is renamed"       '>> git: .*renamed' "$MAIN_ERR"
+if compgen -G "$HH/proj/new/.git.harrbjorn-pentest-*" >/dev/null && [[ ! -e "$HH/proj/new/.git" ]]; then ok "security: git no longer finds it"; else bad "security: git no longer finds it" "$(ls -a "$HH/proj/new")"; fi
+rm -rf "$HH/proj/new"
 # Each usecase extends its own image: SBX_SECURITY_EXTEND_IMAGE the pentest
 # image (security), SBX_CODE_EXTEND_IMAGE the code image; neither reaches
 # the other.

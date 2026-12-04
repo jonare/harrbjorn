@@ -57,6 +57,22 @@ A="$T_TMP/apply"; cp -a "$L" "$A"
 assert_ok "git apply on a copy of lower" git -C "$A" apply "$P"
 assert_eq "round trip gives merged" "" "$(diff -r --no-dereference -x .git -x build "$A" "$M" 2>&1)"
 
+# Nested repositories, also without a commit (git add would fail on them:
+# "does not have a commit checked out"): left out, the rest still in the
+# patch. In lower (the user's own) and in merged (the agent's).
+rm -rf "$M"; cp -a "$L" "$M"
+mkdir -p "$L/old/.git" "$M/old/.git" "$M/new/.git" "$M/new/deep/.git"
+echo 'ref: refs/heads/main' | tee "$L/old/.git/HEAD" "$M/old/.git/HEAD" "$M/new/.git/HEAD" "$M/new/deep/.git/HEAD" >/dev/null
+mkdir -p "$M"/{old,new,new/deep}/.git/{objects,refs}
+echo in-repo > "$M/new/file.txt"
+echo outside > "$M/src/mod.txt"
+rm -f "$P"
+assert_ok "nested repos without a commit: patch is made" gen
+files="$(git apply --numstat "$P" 2>/dev/null | cut -f3)"
+assert_match    "nested repos: the rest is in the patch" 'src/mod\.txt' "$files"
+assert_no_match "nested repos: left out"                 '(^|'$'\n'')(old|new)/' "$files"
+rm -rf "$L/old"
+
 # No changes: empty patch.
 rm -rf "$M"; cp -a "$L" "$M"
 assert_ok "no changes: runs" gen
