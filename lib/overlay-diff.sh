@@ -9,8 +9,9 @@
 # global config, no template hooks, no external diff or textconv.
 #
 # What the patch holds — as in a repository whose index is LOWER:
-#  - .git directories never (git skips them); nested repositories are
-#    skipped (--ignore-submodules)
+#  - .git directories never (git skips them); nested repositories (a
+#    directory below the top with a .git entry, in LOWER or MERGED) are
+#    left out entirely: git add would fail on one without a commit
 #  - new files ignored by MERGED's .gitignore are left out, but a file
 #    LOWER already had stays tracked even if MERGED ignores it (no silent
 #    deletion through .gitignore)
@@ -26,14 +27,24 @@ git init -q --template=
 
 g() { git -c advice.addEmbeddedRepo=false "$@"; }
 
+# nested ROOT — exclude pathspecs for ROOT's nested repositories, NUL-
+# separated: literal, so any name works (MERGED's are agent-chosen).
+nested() {
+  local d
+  while IFS= read -r -d '' d; do
+    printf '%s\0' ":(exclude,literal)${d#./}"
+  done < <(cd "$1" && find . -name .git -prune ! -path ./.git -printf '%h\0')
+}
+mapfile -d '' skip < <(nested "$lower"; nested "$merged")
+
 # LOWER's tree.
-GIT_INDEX_FILE="$GIT_DIR/index-lower" GIT_WORK_TREE="$lower" g -C "$lower" add -A
+GIT_INDEX_FILE="$GIT_DIR/index-lower" GIT_WORK_TREE="$lower" g -C "$lower" add -A -- . ${skip[@]+"${skip[@]}"}
 a="$(GIT_INDEX_FILE="$GIT_DIR/index-lower" g write-tree)"
 
 # MERGED's tree, starting from LOWER's entries without stat data (read-tree),
 # so every file is re-hashed and LOWER's files stay tracked.
 GIT_INDEX_FILE="$GIT_DIR/index-merged" g read-tree "$a"
-GIT_INDEX_FILE="$GIT_DIR/index-merged" GIT_WORK_TREE="$merged" g -C "$merged" add -A
+GIT_INDEX_FILE="$GIT_DIR/index-merged" GIT_WORK_TREE="$merged" g -C "$merged" add -A -- . ${skip[@]+"${skip[@]}"}
 b="$(GIT_INDEX_FILE="$GIT_DIR/index-merged" g write-tree)"
 
 g diff --binary --full-index --no-renames --no-ext-diff --no-textconv \

@@ -30,9 +30,11 @@ sbx_check_workdir() {
 }
 
 # ------------------------------------------------------- mounts (--work)
-# sbx_mount_args WORK WORKDIR OVL OUT — the sandbox's mounts of WORKDIR for
-# --work WORK, NUL-separated. OVL is the session's overlay directory
-# (overlay), OUT its /out (ro, none); sbx_prepare_home creates them.
+# sbx_mount_args WORK WORKDIR OVL OUT [COVERED...] — the sandbox's mounts
+# of WORKDIR for --work WORK, NUL-separated. OVL is the session's overlay
+# directory (overlay), OUT its /out (ro, none); sbx_prepare_home creates
+# them. COVERED are the .git entries rw mounts read-only (sbx_git_covered,
+# relative to WORKDIR).
 #  overlay (default) — /work is an overlay over the workdir with a
 #    per-session upperdir: the host's workdir (and .git) is never written or
 #    relabeled during the session; the changes come out as a patch afterwards
@@ -41,28 +43,106 @@ sbx_check_workdir() {
 #    empty read-only tmpfs instead: podman refuses `-w /work` with nothing
 #    mounted there); the agent's way out is a writable /out per session
 #    (shown afterwards by sbx_out_finish).
-#  rw — the workdir is rw, but its .git is mounted read-only on top: git
+#  rw — the workdir is rw, but its existing .git entries (top-level and
+#    nested, directories and files) are mounted read-only on top: git
 #    config (core.fsmonitor, core.hooksPath, ...) and hooks written by the
 #    agent would run on the HOST at the next git command there — many shell
-#    prompts run `git status` on cd. Only an existing top-level .git
-#    directory is covered: a .git the agent creates (also in a
-#    subdirectory, or when the workdir is not a repo) and a .git file
-#    (worktree/submodule, which the agent can repoint) stay writable.
-#  rw+git — rw without the .git cover.
+#    prompts run `git status` on cd. A .git the agent creates is live on
+#    the host at once; it is dealt with after the session (sbx_new_git).
+#    The entries are found before the session; a concurrent rw session on
+#    the same workdir could swap one for a symlink before podman mounts it
+#    (the bind mount follows it).
+#  rw+git — rw without the .git cover, and nothing afterwards.
 sbx_mount_args() {
-  local work="$1" wd="$2" ovl="$3" out="$4" a=()
+  local work="$1" wd="$2" ovl="$3" out="$4" a=() rel
+  shift 4
   case "$work" in
     overlay) a=(-v "$wd:/work:O,upperdir=$ovl/up,workdir=$ovl/wk") ;;
     ro)      a=(-v "$wd:/work:ro,z" -v "$out:/out:z") ;;
     none)    a=(--tmpfs /work:ro,size=1m,mode=0555 -v "$out:/out:z") ;;
     rw|rw+git)
       a=(-v "$wd:/work:z")
-      if [[ "$work" == rw && -d "$wd/.git" && ! -L "$wd/.git" ]]; then
-        a+=(-v "$wd/.git:/work/.git:ro")
+      if [[ "$work" == rw ]]; then
+        for rel in "$@"; do a+=(-v "$wd/$rel:/work/$rel:ro"); done
       fi
       ;;
   esac
   printf '%s\0' "${a[@]}"
+}
+
+# ------------------------------------------- .git entries (rw, /out)
+# git on the host uses the nearest .git above the directory it runs in and
+# runs that repository's config (core.fsmonitor, core.hooksPath, ...) and
+# hooks; shell prompts and IDEs run git on their own. A .git the agent
+# writes anywhere in the host's files is code the host runs. Nothing
+# during the session can stop the agent creating one (it is root in its
+# own kernel, and a mount cannot deny a name), so --work rw covers the
+# existing ones read-only and the new ones are dealt with afterwards.
+
+# sbx_git_entries DIR — every .git entry below DIR (DIR's own .git
+# included, of any type), as paths relative to DIR, sorted, NUL-separated.
+# Nothing inside a .git; find does not follow links.
+sbx_git_entries() {
+  find "$1" -mindepth 1 -name .git -prune -printf '%P\0' 2>/dev/null | LC_ALL=C sort -z
+}
+
+# sbx_git_covered DIR — the .git entries below DIR that --work rw mounts
+# read-only: directories and files (sbx_git_entries). A symlink (a bind
+# mount follows it) or a path with ':' (podman -v splits on it) is not
+# covered: said on stderr, and dealt with afterwards like a new one.
+sbx_git_covered() {
+  local rel why
+  while IFS= read -r -d '' rel; do
+    why=""
+    if [[ -L "$1/$rel" ]]; then why="a symlink"
+    elif [[ "$rel" == *:* ]]; then why="':' in its path"
+    elif [[ ! -d "$1/$rel" && ! -f "$1/$rel" ]]; then why="not a directory or file"
+    fi
+    if [[ -n "$why" ]]; then
+      printf 'warn: git: %s is not read-only in the sandbox (%s)\n' "$(sbx_visible "$1/$rel")" "$why" >&2
+    else
+      printf '%s\0' "$rel"
+    fi
+  done < <(sbx_git_entries "$1")
+}
+
+# sbx_new_git DIR TAG [KNOWN...] — after the session: every .git entry
+# below DIR (any type) that is not one of the KNOWN relative paths (the
+# covered ones) was made by the agent. With SBX_NEW_GIT=rename (the
+# security usecase) each is renamed to .git.harrbjorn-TAG (with .N when
+# that is taken), so git no longer finds it; otherwise (code) a warning
+# lists them. The sandbox has exited, so it cannot plant them again. Names
+# are agent-chosen and shown with sbx_visible.
+sbx_new_git() {
+  local dir="$1" tag="$2" rel to n new=()
+  shift 2
+  local -A known=()
+  for rel in "$@"; do known["$rel"]=1; done
+  # git can pass through a directory find cannot read (mode 0311).
+  if [[ -n "$(find "$dir" -type d \( ! -readable -o ! -executable \) -print -quit 2>/dev/null)" ]]; then
+    printf 'warn: git: directories below %s cannot be searched (permissions); a .git in them was not checked\n' "$(sbx_visible "$dir")" >&2
+  fi
+  while IFS= read -r -d '' rel; do
+    [[ -n "${known["$rel"]+x}" ]] || new+=("$rel")
+  done < <(sbx_git_entries "$dir")
+  (( ${#new[@]} )) || return 0
+  if [[ "$SBX_NEW_GIT" != rename ]]; then
+    echo "warn: git: the agent created .git entries; git run there on the host (also by a shell prompt or an IDE) executes their config and hooks. Inspect or remove them first:" >&2
+    for rel in "${new[@]}"; do printf '     %s\n' "$(sbx_visible "$dir/$rel")" >&2; done
+    return 0
+  fi
+  echo ">> git: the agent created .git entries; renamed so git on the host does not run their config and hooks (inspect before renaming one back):" >&2
+  for rel in "${new[@]}"; do
+    to=".git.harrbjorn-$tag" n=0
+    while [[ -e "$dir/${rel%.git}$to" || -L "$dir/${rel%.git}$to" ]]; do
+      to=".git.harrbjorn-$tag.$((++n))"
+    done
+    if mv -T -- "$dir/$rel" "$dir/${rel%.git}$to" 2>/dev/null; then
+      printf '     %s -> %s\n' "$(sbx_visible "$dir/$rel")" "$to" >&2
+    else
+      printf 'warn: git: could not rename %s; remove it before running git there\n' "$(sbx_visible "$dir/$rel")" >&2
+    fi
+  done
 }
 
 # ---------------------------------------------- overlay (--work overlay)
@@ -124,7 +204,8 @@ sbx_overlay_report() {
 # lib/overlay-diff.sh with the untouched workdir as /lower and
 # the overlay as /merged), save it as PATCH and remove the upperdir
 # (whiteouts are owned by a subuid, hence podman unshare). On failure the
-# upperdir is kept and its path printed.
+# upperdir is kept and its path printed, and the .git entries in it are
+# dealt with (sbx_new_git): it is all the agent's.
 sbx_overlay_finish() {
   local runtime="$1" ovl="$2" wd="$3" patch="$4"
   OVL_PENDING=""
@@ -140,6 +221,7 @@ sbx_overlay_finish() {
         -c "$(<"$SCRIPT_DIR/lib/overlay-diff.sh")" _ /lower /merged /out/changes.patch \
      || [[ ! -f "$ovl/out/changes.patch" ]]; then
     echo "error: overlay: could not build the patch; the agent's changes are kept in $ovl/up (remove with: podman unshare rm -rf $ovl)" >&2
+    sbx_new_git "$ovl/up" "${ovl##*/}"
     return 1
   fi
   mv "$ovl/out/changes.patch" "$patch"

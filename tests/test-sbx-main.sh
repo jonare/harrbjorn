@@ -109,10 +109,11 @@ assert_opt "agent HOME: flat, one per session below the workdir key" \
 # rw is writable with .git read-only, and rw+git drops the .git cover
 # (with a warning). The mounts per mode come from sbx_mount_args.
 # mounts WORK — fill M with sbx_mount_args for --work WORK on $HH/proj, with
-# /ovl as the overlay directory and /o as /out.
+# /ovl as the overlay directory, /o as /out and the workdir's covered .git
+# entries (sbx_git_covered).
 mounts() {
   M=()
-  _sbx_read0_t < <(bash -c 'source "$1/lib/sandbox.sh"; sbx_mount_args "$2" "$3" /ovl /o' _ "$HR" "$1" "$HH/proj")
+  _sbx_read0_t < <(bash -c 'source "$1/lib/sandbox.sh"; _sbx_read0 g < <(sbx_git_covered "$3"); sbx_mount_args "$2" "$3" /ovl /o ${g[@]+"${g[@]}"}' _ "$HR" "$1" "$HH/proj")
 }
 _sbx_read0_t() { local x; while IFS= read -r -d '' x; do M+=("$x"); done; }
 mounts overlay
@@ -135,6 +136,14 @@ rmdir "$HH/proj/.git"; ln -s /tmp "$HH/proj/.git"
 mounts rw
 assert_no_opt "work rw: a .git symlink is not mounted" M -v '.*:/work/\.git(:.*)?'
 rm "$HH/proj/.git"
+# Nested repositories and .git files (submodules, worktrees) too.
+mkdir -p "$HH/proj/sub/.git" "$HH/proj/mod"; echo 'gitdir: /x' > "$HH/proj/mod/.git"
+mounts rw
+assert_opt    "work rw: a nested .git read-only"   M -v "$HH/proj/sub/\.git:/work/sub/\.git:ro"
+assert_opt    "work rw: a .git file read-only"     M -v "$HH/proj/mod/\.git:/work/mod/\.git:ro"
+mounts rw+git
+assert_no_opt "work rw+git: nested not covered"    M -v '.*:/work/.*\.git:ro'
+rm -rf "$HH/proj/sub" "$HH/proj/mod"
 mounts ro
 assert_opt    "work ro: workdir read-only"         M -v "$HH/proj:/work:ro,z"
 assert_opt    "work ro: writable /out"             M -v '/o:/out:z'
@@ -166,6 +175,39 @@ rmdir "$HH/proj/.git"
 run_main --work rw+git true
 assert_no_match "work rw+git: no warning without .git" 'warn: --work' "$MAIN_ERR"
 
+# A .git the agent creates (lib/workdir.sh, sbx_new_git): afterwards a
+# warning (code, the fallback) or a rename (SBX_NEW_GIT=rename, security).
+# One that existed is covered, not reported; one podman -v cannot mount
+# (':' in its path) is said at the start and handled like a new one.
+mkdir -p "$HH/proj/old/.git" "$HH/proj/a:b/.git"
+FAKE_PODMAN_SANDBOX_DO="mkdir -p '$HH/proj/new/.git'" run_main --work rw true
+sandbox_run SR
+assert_eq       "new .git: exit 0"                 0 "$MAIN_RC"
+assert_opt      "new .git: an existing one covered" SR -v "$HH/proj/old/\.git:/work/old/\.git:ro"
+assert_no_opt   "new .git: ':' not mounted"        SR -v ".*a:b.*"
+assert_match    "new .git: ':' said at the start"  "warn: git: .*$HH/proj/a:b/\.git.*not read-only" "$MAIN_ERR"
+assert_match    "new .git: code warns"             "warn: git: the agent created .git entries" "$MAIN_ERR"
+assert_match    "new .git: the new one listed"     "$HH/proj/new/\.git" "$MAIN_ERR"
+assert_match    "new .git: the uncovered one listed" "     $HH/proj/a:b/\.git" "$MAIN_ERR"
+assert_no_match "new .git: the covered one not listed" "     $HH/proj/old/\.git" "$MAIN_ERR"
+if [[ -d "$HH/proj/new/.git" ]]; then ok "new .git: code renames nothing"; else bad "new .git: code renames nothing" "gone"; fi
+rm -rf "$HH/proj/new" "$HH/proj/a:b"
+
+FAKE_PODMAN_SANDBOX_DO="mkdir -p '$HH/proj/new/.git'" SBX_NEW_GIT=rename run_main --work rw true
+assert_match    "new .git: rename says so"         '>> git: .*renamed' "$MAIN_ERR"
+if compgen -G "$HH/proj/new/.git.harrbjorn-code-*" >/dev/null && [[ ! -e "$HH/proj/new/.git" ]]; then ok "new .git: renamed"; else bad "new .git: renamed" "$(ls -a "$HH/proj/new")"; fi
+if [[ -d "$HH/proj/old/.git" ]]; then ok "new .git: the covered one kept"; else bad "new .git: the covered one kept" "gone"; fi
+rm -rf "$HH/proj/new"
+
+FAKE_PODMAN_SANDBOX_DO="mkdir -p '$HH/proj/new/.git'" run_main --work rw+git true
+assert_no_match "new .git: rw+git leaves git alone" 'warn: git:' "$MAIN_ERR"
+rm -rf "$HH/proj/new" "$HH/proj/old"
+
+# The session ends before harrbjorn looks (here: TERM to harrbjorn while
+# the sandbox runs): said on the way out.
+FAKE_PODMAN_SANDBOX_DO='kill -TERM "$(ps -o ppid= -p "$PPID")"' run_main --work rw true
+assert_match    "new .git: not checked when cut short" "warn: git: the session ended before .* checked" "$MAIN_ERR"
+
 rm -rf "$HR/.sandbox/out"
 run_main --work ro true
 sandbox_run SR
@@ -173,6 +215,12 @@ assert_eq     "work ro: exit 0"                    0 "$MAIN_RC"
 assert_opt    "work ro: the session's /out"        SR -v "$OUTD:/out:z"
 assert_match  "work ro: an empty /out is reported" 'out: nothing written to /out' "$MAIN_ERR"
 if compgen -G "$HR/.sandbox/out/code-*" >/dev/null; then bad "work ro: an empty /out is removed" "exists"; else ok "work ro: an empty /out is removed"; fi
+
+FAKE_PODMAN_SANDBOX_DO='mkdir -p "$1/x/.git"' run_main --work ro true
+assert_match  "work ro: a .git in /out is reported" "warn: git: .*"$'\n'".*$OUTD/x/\.git" "$MAIN_ERR"
+FAKE_PODMAN_SANDBOX_DO='mkdir -p "$1/x/.git"' SBX_NEW_GIT=rename run_main --work none true
+if compgen -G "$HR/.sandbox/out/code-*/x/.git.harrbjorn-code-*" >/dev/null; then ok "work none: a .git in /out renamed"; else bad "work none: a .git in /out renamed" "not renamed"; fi
+rm -rf "$HR/.sandbox/out"
 
 FAKE_PODMAN_OUT_FILE=result.txt run_main --work none true
 sandbox_run SR
@@ -546,6 +594,10 @@ assert_eq     "overlay: helper runs lib/overlay-diff.sh" "$(cat "$T_REPO/lib/ove
 assert_ne     "overlay: no patch: exit ≠ 0"        0 "$MAIN_RC"
 assert_match  "overlay: no patch: error with the upperdir" "overlay: could not build the patch.*$OVL/up" "$MAIN_ERR"
 if compgen -G "$HR/.sandbox/overlay/code-*/up" >/dev/null; then ok "overlay: upperdir kept on failure"; else bad "overlay: upperdir kept on failure" "gone"; fi
+rm -rf "$HR/.sandbox/overlay"
+# The kept upperdir is the agent's: a .git in it is dealt with too.
+FAKE_PODMAN_PATCH=none FAKE_PODMAN_SANDBOX_DO="for d in '$HR'/.sandbox/overlay/code-*/up; do mkdir -p \"\$d/x/.git\"; done" run_main true
+assert_match  "overlay: no patch: a .git in the upperdir reported" "warn: git: .*"$'\n'".*$OVL/up/x/\.git" "$MAIN_ERR"
 rm -rf "$HR/.sandbox/overlay"
 
 mkdir -p "$T_TMP/pl" "$T_TMP/pm"; echo x > "$T_TMP/pm/.envrc"
