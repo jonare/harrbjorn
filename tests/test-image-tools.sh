@@ -16,7 +16,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 dockerfile="$(<"$T_REPO/code/Dockerfile")"
 apt="$(sed -n '/apt-get install/,/rm -rf \/var\/lib\/apt\/lists/p' <<< "$dockerfile")"
-for pkg in ripgrep fd-find jq procps tree xxd tmux strace; do
+for pkg in ripgrep fd-find jq procps tree xxd tmux strace poppler-utils; do
   assert_match "code/Dockerfile installs $pkg" "(^|[[:space:]])$pkg([[:space:]]|\\\\|$)" "$apt"
 done
 assert_match "code/Dockerfile links fd to fdfind" 'ln -s /usr/bin/fdfind /usr/local/bin/fd([[:space:]]|\\|$)' "$dockerfile"
