@@ -71,13 +71,13 @@ assert_no_opt "no key: no -e SBX_MODEL_API_KEY"    SR -e 'SBX_MODEL_API_KEY.*'
 # model from that group and nothing from SBX_MODEL_*: the shared key never
 # goes to another endpoint, the shared limits never describe another model.
 # The sandbox sees it as SBX_MODEL_* (sbx-init.sh is the same for both).
-ENV_KEYS="SBX_MODEL_BASE_URL SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_MAX_TOKENS"
+ENV_KEYS="SBX_MODEL_BASE_URL SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_MAX_TOKENS SBX_MODEL_REASONING_EFFORT"
 penv() { cat "$PLOG.env-$1" 2>/dev/null; }
 SBX_COMMAND=security \
 SBX_MODEL_BASE_URL=https://llm-a.example.net/v1 SBX_MODEL=shared SBX_MODEL_API_KEY=sk-shared \
-SBX_MODEL_CONTEXT_WINDOW=65536 SBX_MODEL_MAX_TOKENS=8192 \
+SBX_MODEL_CONTEXT_WINDOW=65536 SBX_MODEL_MAX_TOKENS=8192 SBX_MODEL_REASONING_EFFORT=low \
 SBX_SECURITY_MODEL_BASE_URL=http://localhost:8001/v1 SBX_SECURITY_MODEL=sec SBX_SECURITY_MODEL_API_KEY=sk-sec \
-SBX_SECURITY_MODEL_CONTEXT_WINDOW=32768 \
+SBX_SECURITY_MODEL_CONTEXT_WINDOW=32768 SBX_SECURITY_MODEL_REASONING_EFFORT=high \
 FAKE_PODMAN_ENV_KEYS="$ENV_KEYS" run_main true
 sandbox_run SR
 assert_eq     "usecase model: exit 0"                0 "$MAIN_RC"
@@ -85,6 +85,8 @@ assert_eq     "usecase model: its base URL"          http://host.containers.inte
 assert_eq     "usecase model: its model"             sec "$(penv SBX_MODEL)"
 assert_eq     "usecase model: its key"               sk-sec "$(penv SBX_MODEL_API_KEY)"
 assert_eq     "usecase model: its context window"    32768 "$(penv SBX_MODEL_CONTEXT_WINDOW)"
+assert_opt    "usecase model: its reasoning effort passed" SR -e SBX_MODEL_REASONING_EFFORT
+assert_eq     "usecase model: its reasoning effort"  high "$(penv SBX_MODEL_REASONING_EFFORT)"
 assert_no_opt "usecase model: no shared max tokens"  SR -e 'SBX_MODEL_MAX_TOKENS.*'
 assert_no_opt "usecase model: its own names stay on the host" SR -e 'SBX_SECURITY_.*'
 assert_match  "usecase model: its port is trusted"   '169\.254\.1\.2:8001' "$(cat "$PLOG.config/proxy.yaml" 2>/dev/null)"

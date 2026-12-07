@@ -79,6 +79,26 @@ rm -f "$MJ" "$SJ"
 model_init ANTHROPIC_BASE_URL=https://llm.example.net ANTHROPIC_MODEL=m3 ANTHROPIC_API_KEY=k
 assert_eq       "pi: ANTHROPIC_* is not used"  ""                        "$(jq_ "$MJ" "${P[@]}" baseUrl)"
 
+# SBX_MODEL_REASONING_EFFORT: a reasoning model that starts at that level,
+# which pi sends as reasoning_effort (xhigh and max only when the model maps
+# them). The system prompt keeps the system role: for a reasoning model pi
+# would otherwise send it as developer.
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4 SBX_MODEL_REASONING_EFFORT=high
+assert_eq       "effort: a reasoning model"     True    "$(jq_ "$MJ" "${P[@]}" models 0 reasoning)"
+assert_eq       "effort: the system role kept"  False   "$(jq_ "$MJ" "${P[@]}" models 0 compat supportsDeveloperRole)"
+assert_eq       "effort: the model's start level" high  "$(jq_ "$SJ" modelThinkingLevels harrbjorn/m4)"
+echo '{"modelThinkingLevels":"garbage"}' > "$SJ"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4 SBX_MODEL_REASONING_EFFORT=low
+assert_eq       "effort: broken levels replaced" low    "$(jq_ "$SJ" modelThinkingLevels harrbjorn/m4)"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4 SBX_MODEL_REASONING_EFFORT=max
+assert_eq       "effort: max is mapped"         max     "$(jq_ "$MJ" "${P[@]}" models 0 thinkingLevelMap max)"
+assert_eq       "effort: max as the start level" max    "$(jq_ "$SJ" modelThinkingLevels harrbjorn/m4)"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4 SBX_MODEL_REASONING_EFFORT=extreme
+assert_match    "effort: unknown: warning"      'SBX_MODEL_REASONING_EFFORT' "$(cat "$T_TMP/init.err")"
+assert_eq       "effort: unknown: not reasoning" ""     "$(jq_ "$MJ" "${P[@]}" models 0 reasoning)"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4
+assert_eq       "effort: unset: not reasoning"  ""      "$(jq_ "$MJ" "${P[@]}" models 0 reasoning)"
+
 # Empty HOME: the first run seeds everything.
 rm -rf "$H"; mkdir -p "$H"
 assert_ok "init on an empty HOME" init
