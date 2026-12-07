@@ -8,6 +8,8 @@
 #  1. uses the harrbjorn provider and SBX_MODEL as the default
 #  2. speaks the OpenAI API (POST .../v1/chat/completions)
 #  3. sends the key as `Authorization: Bearer` (what vLLM's --api-key checks)
+#  4. sends no reasoning_effort without SBX_MODEL_REASONING_EFFORT, and the
+#     level with it — the system prompt as role system either way
 #
 # sbx-init.sh is taken from the source (mounted), not from the image, so the
 # test covers the code in the repo; pi is the image's.
@@ -45,24 +47,36 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", 18080), H).serve_forever()
 PY
 
-out="$("$PODMAN" run --rm --runtime "${SBX_RUNTIME:-krun}" --network none --userns=keep-id:uid=1000,gid=1000 \
-  -v "$T_REPO/code:/opt/sbx-src:ro,z" -v "$T_TMP:/opt/t:ro,z" \
-  -e SBX_MODEL_BASE_URL=http://127.0.0.1:18080/v1 -e SBX_MODEL=m-test -e SBX_MODEL_API_KEY=test-key-123 \
-  -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 \
-  --entrypoint sh "$IMAGE" /opt/sbx-src/sbx-init.sh sh -c '
-    python3 /opt/t/fake.py & sleep 1
-    timeout 60 pi -p "hei" >/tmp/pi.out 2>&1; echo "rc=$?"
-    echo "--- pi"; cat /tmp/pi.out; echo "--- req"; cat /tmp/req.log 2>/dev/null' 2>&1)"
-req="$(sed -n '/^--- req$/,$p' <<< "$out" | sed 1d | head -1)"
+run_pi() { # [-e NAME=VALUE ...] -> out, req (pi's first request)
+  out="$("$PODMAN" run --rm --runtime "${SBX_RUNTIME:-krun}" --network none --userns=keep-id:uid=1000,gid=1000 \
+    -v "$T_REPO/code:/opt/sbx-src:ro,z" -v "$T_TMP:/opt/t:ro,z" \
+    -e SBX_MODEL_BASE_URL=http://127.0.0.1:18080/v1 -e SBX_MODEL=m-test -e SBX_MODEL_API_KEY=test-key-123 \
+    -e PI_TELEMETRY=0 -e PI_SKIP_VERSION_CHECK=1 "$@" \
+    --entrypoint sh "$IMAGE" /opt/sbx-src/sbx-init.sh sh -c '
+      python3 /opt/t/fake.py & sleep 1
+      timeout 60 pi -p "hei" >/tmp/pi.out 2>&1; echo "rc=$?"
+      echo "--- pi"; cat /tmp/pi.out; echo "--- req"; cat /tmp/req.log 2>/dev/null' 2>&1)"
+  req="$(sed -n '/^--- req$/,$p' <<< "$out" | sed 1d | head -1)"
+}
 field() { python3 -c 'import json,sys; v=json.loads(sys.argv[1])
-for k in sys.argv[2:]: v=v[k]
+for k in sys.argv[2:]: v=v[int(k)] if k.isdigit() else v[k]
 print(v)' "$req" "$@" 2>/dev/null; }
+
+run_pi
 
 assert_ne    "pi sent a request"           "" "$req"
 assert_eq    "OpenAI chat completions"     /v1/chat/completions "$(field path)"
 assert_eq    "the key as Bearer"           "Bearer test-key-123" "$(field auth)"
 assert_eq    "SBX_MODEL as the default"    m-test "$(field body model)"
 assert_match "pi got the answer"           '(^|'$'\n'')OK($|'$'\n'')' "$(sed -n '/^--- pi$/,/^--- req$/p' <<< "$out")"
+assert_eq    "no effort: no reasoning_effort" "" "$(field body reasoning_effort)"
+assert_eq    "no effort: role system"      system "$(field body messages 0 role)"
 (( t_fail )) && echo "$out" >&2
+
+f0=$t_fail
+run_pi -e SBX_MODEL_REASONING_EFFORT=high
+assert_eq    "effort: reasoning_effort sent" high "$(field body reasoning_effort)"
+assert_eq    "effort: role still system"   system "$(field body messages 0 role)"
+(( t_fail > f0 )) && echo "$out" >&2
 
 t_summary

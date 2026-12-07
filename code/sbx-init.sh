@@ -72,6 +72,19 @@ if base_url and model:
     m = os.environ.get("SBX_MODEL_MAX_TOKENS", "")
     if m.isdigit():
         entry["models"][0]["maxTokens"] = int(m)
+    # SBX_MODEL_REASONING_EFFORT is the pi thinking level a reasoning model
+    # starts at; pi sends it as reasoning_effort. pi offers xhigh and max
+    # only when the model maps them, so the level maps to itself. For a
+    # reasoning model pi would send the system prompt as role developer,
+    # which a server's chat template may not know: keep it system.
+    effort = os.environ.get("SBX_MODEL_REASONING_EFFORT", "")
+    if effort and effort not in ("minimal", "low", "medium", "high", "xhigh", "max"):
+        print(f"warn: SBX_MODEL_REASONING_EFFORT={effort} is not minimal, low, medium, "
+              f"high, xhigh or max; pi sends no reasoning_effort.", file=sys.stderr)
+        effort = ""
+    if effort:
+        entry["models"][0].update(reasoning=True, thinkingLevelMap={effort: effort},
+                                  compat={"supportsDeveloperRole": False})
 
     pj = os.path.join(home, ".pi", "agent", "models.json")
     os.makedirs(os.path.dirname(pj), exist_ok=True)
@@ -96,6 +109,10 @@ if base_url and model:
     # choice made mid-session may be overwritten on the next run by design. Other keys are merged, never replaced.
     psd["defaultProvider"] = provider_id
     psd["defaultModel"] = model
+    if effort:
+        if not isinstance(psd.get("modelThinkingLevels"), dict):
+            psd["modelThinkingLevels"] = {}
+        psd["modelThinkingLevels"][f"{provider_id}/{model}"] = effort
     with open(ps, "w") as f: json.dump(psd, f, indent=2)
 
 # ------------------------------------------------------- pi extensions

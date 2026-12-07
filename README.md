@@ -54,6 +54,7 @@ The model is an OpenAI-compatible endpoint (vLLM, llama.cpp, etc.), set in
 | `SBX_MODEL` | The model ID (vLLM: `--served-model-name`) |
 | `SBX_MODEL_API_KEY` | Optional (vLLM: `--api-key`) |
 | `SBX_MODEL_CONTEXT_WINDOW`, `SBX_MODEL_MAX_TOKENS` | Optional; pi otherwise assumes 128k/16k |
+| `SBX_MODEL_REASONING_EFFORT` | Optional: the `reasoning_effort` pi sends (`minimal`, `low`, `medium`, `high`, `xhigh` or `max`); otherwise none |
 
 To give a usecase a model of its own, use the same variables with
 `SBX_CODE_` or `SBX_SECURITY_` in front of `MODEL`, e.g.
