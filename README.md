@@ -128,6 +128,7 @@ harrbjorn security -w ~/pentest --net 192.168.50.10:8080 pi -p "Test the target"
 | `-w DIR` | Workdir. Default: the current directory. |
 | `--net LIST` | Network targets for the session, see [Network](#network---net). Default: only the model. |
 | `--work MODE` | How the session gets the workdir, see [Workdir](#workdir---work). Default: `overlay`. |
+| `--ro DIR` | Another directory, read-only at `/ro/<name>`; repeatable, see [Workdir](#workdir---work). |
 | `-p HOST:PORT` | Route traffic through an external proxy (Burp), see [External proxy](#external-proxy--p). |
 | `--ca-cert FILE` | Extra CA to trust, see [Extra CA](#extra-ca---ca-cert). |
 | `--resume[=ID]` | Reuse the HOME of the last (or a given) session, see [Sessions](#sessions---resume). |
@@ -232,8 +233,14 @@ or a prompt or IDE that does, in the workdir while the session runs.
 bare repository when you are inside it; turn that off with
 `git config --global safe.bareRepository explicit`.
 
-The workdir cannot be `/`, `$HOME` or a directory above it, nor the
-harrbjorn repository. Anything else is accepted, including `~/.ssh`.
+`--ro DIR` mounts another directory read-only at `/ro/<its name>`, for
+example source code the agent should read but not change. It can be given
+more than once and works with every `--work` mode. Tell the agent where to
+look.
+
+The workdir and the `--ro` directories cannot be `/`, `$HOME` or a
+directory above it, nor the harrbjorn repository. Anything else is
+accepted, including `~/.ssh`.
 
 ## Sessions (`--resume`)
 
@@ -248,7 +255,7 @@ harrbjorn code --resume=<ID> pi -r
 ```
 
 A resumed HOME carries everything the agent left there, including
-anything a target may have planted. `--net` and `--work` are not
+anything a target may have planted. `--net`, `--work` and `--ro` are not
 inherited. If a resumed session gets more access than it has had before,
 harrbjorn warns before starting.
 
@@ -367,8 +374,9 @@ harrbjorn does **not** protect against:
   and pi, use `--rebuild`. `harrbjorn security --rebuild` rebuilds both
   code and pentest. pi extensions are baked in from `PI_EXTENSIONS` in
   `code/Dockerfile`.
-- On SELinux hosts, the workdir (except with `overlay` and `none`) and the
-  session HOME are permanently relabeled to a shared container label.
+- On SELinux hosts, the workdir (except with `overlay` and `none`), the
+  `--ro` directories and the session HOME are permanently relabeled to a
+  shared container label.
 - Each krun VM uses about 90 MB of memory and takes a few seconds to start.
   `--cpus` does not limit the number of vCPUs. runsc is untested.
 

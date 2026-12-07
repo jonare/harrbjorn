@@ -156,6 +156,17 @@ assert_eq    "work none: /work not writable"             ro "$(val work)"
 assert_eq    "work none: /work empty"                    0 "$(val files)"
 assert_eq    "work none: /out kept"                      result "$(cat "$R/.sandbox/out/$SID/r.txt" 2>/dev/null)"
 
+# ---- --ro: another directory, read-only ---------------------------------------------
+SRC="$T_TMP/shared-lib"; mkdir -p "$SRC"; echo source > "$SRC/a.txt"
+hb code --work none --ro "$SRC" sh -c 'echo "read=$(cat /ro/shared-lib/a.txt)"
+touch /ro/shared-lib/x 2>/dev/null && echo ro=rw || echo ro=ro
+echo changed > /ro/shared-lib/a.txt 2>/dev/null && echo edit=rw || echo edit=ro'
+assert_eq    "ro: exit 0"                                0 "$RC"
+assert_eq    "ro: readable at /ro/<name>"                source "$(val read)"
+assert_eq    "ro: no new files"                          ro "$(val ro)"
+assert_eq    "ro: no edits"                              ro "$(val edit)"
+assert_eq    "ro: the directory untouched"               "a.txt:source" "$(cd "$SRC" && for f in *; do printf '%s:%s' "$f" "$(cat "$f")"; done)"
+
 # ---- workdir: rw and rw+git ---------------------------------------------------------
 RW='echo rw > /work/rw.txt; echo planted > /work/.git/HEAD 2>/dev/null && echo git=rw || echo git=ro'
 hb code --work rw sh -c "$RW"

@@ -1,32 +1,58 @@
-# lib/workdir.sh — the workdir: the guard, the mounts per --work mode and
-# what comes out afterwards (the overlay's patch, /out). Sourced by
-# lib/sandbox.sh.
+# lib/workdir.sh — the workdir: the guard, the mounts per --work mode (and
+# the --ro directories) and what comes out afterwards (the overlay's patch,
+# /out). Sourced by lib/sandbox.sh.
 
 # ----------------------------------------------------------------- guard
-# sbx_check_workdir WORKDIR HOME_DIR REPO_DIR — refuse a workdir that would
-# give the sandbox (read or, with --work rw, write) access to something the
-# host runs or trusts: /, $HOME or a parent of it, the harrbjorn repo (lib/,
-# .env with the model key, .sandbox/ with other sessions' HOMEs and audit
-# logs) or anything above or inside it. Compared on physical paths.
-sbx_check_workdir() {
-  local wd home repo
-  wd="$(realpath -m -- "$1")"
+# _sbx_refused_dir DIR HOME_DIR REPO_DIR — why the sandbox must not see DIR
+# (physical path), or nothing: it is / or $HOME or a parent of it, or it
+# contains the harrbjorn repo (lib/, .env with the model key, .sandbox/ with
+# other sessions' HOMEs and audit logs) or lies inside it.
+_sbx_refused_dir() {
+  local d="$1" home repo
   home="$(realpath -m -- "$2")"
   repo="$(realpath -m -- "$3")"
-  local why=""
-  if [[ "$wd" == / ]]; then
-    why="it is the filesystem root"
-  elif _sbx_under "$home" "$wd"; then
-    why="it is \$HOME or a parent of it ($home)"
-  elif _sbx_under "$repo" "$wd"; then
-    why="it contains the harrbjorn repo ($repo)"
-  elif _sbx_under "$wd" "$repo"; then
-    why="it is inside the harrbjorn repo ($repo)"
+  if [[ "$d" == / ]]; then
+    echo "it is the filesystem root"
+  elif _sbx_under "$home" "$d"; then
+    echo "it is \$HOME or a parent of it ($home)"
+  elif _sbx_under "$repo" "$d"; then
+    echo "it contains the harrbjorn repo ($repo)"
+  elif _sbx_under "$d" "$repo"; then
+    echo "it is inside the harrbjorn repo ($repo)"
   fi
+}
+
+# sbx_check_workdir WORKDIR HOME_DIR REPO_DIR — refuse a workdir that would
+# give the sandbox (read or, with --work rw, write) access to something the
+# host runs or trusts (_sbx_refused_dir). Compared on physical paths.
+sbx_check_workdir() {
+  local why
+  why="$(_sbx_refused_dir "$(realpath -m -- "$1")" "$2" "$3")"
   if [[ -n "$why" ]]; then
     echo "error: refusing workdir $1: $why. The workdir is the sandbox's view of the host (and writable with --work rw); pick a project directory instead." >&2
     return 1
   fi
+}
+
+# sbx_ro_dir DIR HOME_DIR REPO_DIR — DIR's physical path, for --ro: the
+# sandbox reads everything below it, so it is refused like the workdir
+# (_sbx_refused_dir), and when its path has ':' (podman -v splits on it) or
+# a newline (.caps is one capability per line). Fails, said on stderr.
+sbx_ro_dir() {
+  local p why=""
+  if [[ ! -d "$1" ]]; then
+    echo "error: --ro: $1 is not a directory" >&2
+    return 1
+  fi
+  p="$(realpath -e -- "$1")" || return 1
+  if [[ "$p" == *[:$'\n']* ]]; then why="':' or a newline in its path"
+  else why="$(_sbx_refused_dir "$p" "$2" "$3")"
+  fi
+  if [[ -n "$why" ]]; then
+    echo "error: --ro: refusing $1: $why. The sandbox can read everything below it; pick a project directory instead." >&2
+    return 1
+  fi
+  printf '%s\n' "$p"
 }
 
 # ------------------------------------------------------- mounts (--work)
@@ -68,6 +94,17 @@ sbx_mount_args() {
       ;;
   esac
   printf '%s\0' "${a[@]}"
+}
+
+# sbx_ro_mount_args DIR... — each --ro DIR (sbx_ro_dir) at /ro/<its name>,
+# NUL-separated: mounted as the workdir is with --work ro (read-only, and
+# relabeled on SELinux hosts, where the sandbox cannot read it otherwise).
+# The path is resolved before the session; a concurrent rw session whose
+# workdir holds it could swap it for a symlink before podman mounts it (the
+# bind mount follows it), as with the .git entries (sbx_mount_args).
+sbx_ro_mount_args() {
+  local d
+  for d in "$@"; do printf '%s\0' -v "$d:/ro/${d##*/}:ro,z"; done
 }
 
 # ------------------------------------------- .git entries (rw, /out)

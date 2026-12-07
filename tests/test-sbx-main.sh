@@ -244,6 +244,41 @@ for f in --overlay --git-rw; do
   assert_match "work: $f is unknown"               "unknown option: $f" "$MAIN_ERR"
 done
 
+# ---------------------------------------------------------------- --ro DIR
+# Each --ro directory read-only at /ro/<its name>, in every --work mode:
+# its physical path (sbx_ro_dir), relative to the current directory. The
+# same directory twice is one mount; two with the same name are refused, as
+# is anything the workdir guard refuses, before anything is created.
+mkdir -p "$HH/lib" "$HH/docs" "$HH/other/lib"; ln -sfn "$HH/docs" "$HH/docs-link"
+ro_mounts() { count_arg "$1" '.*:/ro/.*'; }
+run_main true
+sandbox_run SR
+assert_eq     "ro: nothing at /ro without --ro"    0 "$(ro_mounts SR)"
+run_main --ro "$HH/lib" --ro ../docs-link --ro "$HH/lib/" true
+sandbox_run SR
+assert_eq     "ro: exit 0"                         0 "$MAIN_RC"
+assert_opt    "ro: read-only at /ro/<name>"        SR -v "$HH/lib:/ro/lib:ro,z"
+assert_opt    "ro: relative, its physical path"    SR -v "$HH/docs:/ro/docs:ro,z"
+assert_eq     "ro: the same directory once"        2 "$(ro_mounts SR)"
+assert_match  "ro: shown at startup"               ">> ro: $HH/lib at /ro/lib" "$MAIN_OUT"
+for w in overlay ro none rw rw+git; do
+  run_main --work "$w" --ro "$HH/lib" true
+  sandbox_run SR
+  assert_opt  "ro: with --work $w"                 SR -v "$HH/lib:/ro/lib:ro,z"
+done
+run_main --ro "$HH/lib" --ro "$HH/other/lib" true
+assert_ne      "ro: two with one name refused"     0 "$MAIN_RC"
+assert_match   "ro: message names both"            "--ro: .*/other/lib and .*/lib would both be /ro/lib" "$MAIN_ERR"
+assert_no_call "ro: nothing created"               network create
+run_main --ro "$HH" true
+assert_ne      "ro: \$HOME refused"               0 "$MAIN_RC"
+assert_match   "ro: message"                       '--ro: refusing' "$MAIN_ERR"
+assert_no_call "ro: nothing created before the guard" network create
+run_main --ro "$HH/nope" true
+assert_ne      "ro: a missing directory refused"   0 "$MAIN_RC"
+run_main --ro
+assert_ne      "ro: refused without an argument"   0 "$MAIN_RC"
+
 # ---------------------------------------------------- -p keeps --internal
 # With an external proxy (Burp) the session net stays --internal: a relay
 # (socat) on the internal net + the podman net forwards ONLY fixed ports —
@@ -554,6 +589,9 @@ assert_match    "caps: the warning lists the host port" 'capabilities .*host:944
 assert_eq       "caps: the resume runs anyway"         0 "$MAIN_RC"
 run_main --resume --work rw true
 assert_no_match "caps: the union is recorded"          'capabilities' "$MAIN_ERR"
+run_main --resume --work rw --ro "$HH/lib" true
+assert_match    "caps: the warning lists a new --ro"   "capabilities .*ro $HH/lib" "$MAIN_ERR"
+assert_eq       "caps: --ro is recorded"               "ro $HH/lib" "$(grep -x "ro $HH/lib" "$CAPS" 2>/dev/null)"
 rm -f "$CAPS"
 run_main --resume true
 assert_match    "caps: a session without a caps file warns" "warn: --resume: session $ID1 has no recorded capabilities" "$MAIN_ERR"

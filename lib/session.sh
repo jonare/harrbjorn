@@ -142,21 +142,24 @@ sbx_session_prune() {
 #   open          --net @all
 #   host PORT     trusted host port (model server, host:PORT)
 #   net ENTRY     allowlist entry (--net, model endpoint)
+#   ro DIR        --ro directory
 # A --resume that gives the HOME more than that is warned about
 # (sbx_caps_widened), not refused. Written like the index: a fresh mktemp
 # file renamed into place, never through a link; only well-formed lines
 # are read back.
-SBX_CAPS_LINE_RE='^(work (none|ro|overlay|rw|rw\+git)|open|host [0-9]{1,5}|net [^[:space:]]+)$'
+SBX_CAPS_LINE_RE='^(work (none|ro|overlay|rw|rw\+git)|open|host [0-9]{1,5}|net [^[:space:]]+|ro /.*)$'
 
-# sbx_caps_lines WORK OPEN TRUSTED_CSV [ENTRY...] — the session's
-# capabilities as sorted .caps lines.
+# sbx_caps_lines WORK OPEN TRUSTED_CSV RO [ENTRY...] — the session's
+# capabilities as sorted .caps lines. RO: the --ro directories, one per
+# line (sbx_ro_dir refuses a newline in one).
 sbx_caps_lines() {
-  local work="$1" open="$2" trusted="$3" t e; shift 3
+  local work="$1" open="$2" trusted="$3" ro="$4" t e; shift 4
   {
     echo "work $work"
     if (( open )); then echo open; fi
     IFS=',' read -r -a t <<< "$trusted"
     for e in ${t[@]+"${t[@]}"}; do [[ -n "$e" ]] && echo "host ${e##*:}"; done
+    while IFS= read -r e; do [[ -n "$e" ]] && echo "ro $e"; done <<< "$ro"
     for e in "$@"; do echo "net $e"; done
   } | LC_ALL=C sort -u
 }
@@ -180,8 +183,9 @@ sbx_session_caps_save() {
 
 # sbx_caps_widened OLD NEW — print what NEW (.caps lines) adds to OLD, one
 # per line: a --work mode above every recorded one (none < ro < overlay <
-# rw < rw+git), @all, host:PORT and entries not recorded. After @all every
-# entry and host port is already covered (@all reaches everything).
+# rw < rw+git), @all, host:PORT, entries and --ro directories (ro DIR) not
+# recorded. After @all every entry and host port is already covered (@all
+# reaches everything).
 _sbx_work_rank() { case "$1" in none) echo 0 ;; ro) echo 1 ;; overlay) echo 2 ;; rw) echo 3 ;; rw+git) echo 4 ;; esac; }
 sbx_caps_widened() {
   local old="$1" new="$2" line max=-1 r
@@ -195,6 +199,7 @@ sbx_caps_widened() {
     case "$line" in
       "work "*) (( $(_sbx_work_rank "${line#work }") > max )) && echo "$line" ;;
       open) echo "@all" ;;
+      "ro "*) echo "$line" ;;
       "host "*|"net "*)
         grep -qxF open <<< "$old" && continue   # @all reaches everything
         if [[ "$line" == "host "* ]]; then echo "host:${line#host }"; else echo "${line#net }"; fi ;;

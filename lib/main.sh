@@ -8,7 +8,7 @@
 # up to and including sbx_preflight, the phases only check and resolve.
 sbx_main() {
   # sbx_parse_args
-  local WORKDIR_ABS="" WORK=overlay NET_ARGS=() CA_FILES=() REBUILD=0 CMD=()
+  local WORKDIR_ABS="" WORK=overlay RO_DIRS=() NET_ARGS=() CA_FILES=() REBUILD=0 CMD=()
   local RESUME=0 RESUME_ID="" LIST_SESSIONS=0
   local EXT_PROXY="" EXT_HOST="" EXT_PORT="" EXT_TARGET="" EXT_FROM_HOST=""
   # sbx_load_config
@@ -67,6 +67,7 @@ options:
   --work MODE     what the sandbox gets of the workdir: overlay (default;
                   the changes come out as a patch), ro, none (both write
                   to /out), rw, rw+git (.git writable too)
+  --ro DIR        another directory, read-only at /ro/<its name> (repeatable)
   -p HOST:PORT    send the traffic through an external proxy (Burp)
   --ca-cert FILE  trust an extra CA (repeatable; also SBX_CA_CERTS)
   --resume[=ID]   reuse the HOME of the last (or a given) session
@@ -81,12 +82,13 @@ EOF
 }
 
 # sbx_parse_args ARGS... — the command line. Sets WORKDIR_ABS, WORK,
-# NET_ARGS, CA_FILES, REBUILD, RESUME, RESUME_ID, LIST_SESSIONS, CMD and,
-# with -p, EXT_PROXY, EXT_HOST and EXT_PORT (as given), EXT_FROM_HOST (as the
-# host reaches it) and EXT_TARGET (as the relay reaches it). A bad option
-# exits through sbx_usage.
+# RO_DIRS, NET_ARGS, CA_FILES, REBUILD, RESUME, RESUME_ID, LIST_SESSIONS,
+# CMD and, with -p, EXT_PROXY, EXT_HOST and EXT_PORT (as given),
+# EXT_FROM_HOST (as the host reaches it) and EXT_TARGET (as the relay
+# reaches it). A bad option exits through sbx_usage.
 sbx_parse_args() {
-  local workdir=""
+  local workdir="" ro_args=() d p
+  local -A ro_names=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -w) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
@@ -97,6 +99,8 @@ sbx_parse_args() {
           EXT_PROXY="$2"; shift 2 ;;
       --work) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
           WORK="$2"; shift 2 ;;
+      --ro) [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; sbx_usage 1; }
+          ro_args+=("$2"); shift 2 ;;
       --rebuild) REBUILD=1; shift ;;
       --resume) RESUME=1; shift ;;
       --resume=*) RESUME=1; RESUME_ID="${1#--resume=}"; shift ;;
@@ -124,6 +128,19 @@ sbx_parse_args() {
   workdir="${workdir:-$PWD}"
   [[ -d "$workdir" ]] || { echo "error: workdir $workdir does not exist" >&2; exit 1; }
   WORKDIR_ABS="$(cd "$workdir" && pwd -P)"
+  # --ro: each directory at /ro/<its name> (sbx_ro_mount_args), by its
+  # physical path, refused like the workdir (sbx_ro_dir). The same directory
+  # twice is one mount; two with the same name are refused.
+  for d in ${ro_args[@]+"${ro_args[@]}"}; do
+    p="$(sbx_ro_dir "$d" "$HOME" "$SCRIPT_DIR")" || exit 1
+    if [[ -n "${ro_names["${p##*/}"]+x}" ]]; then
+      [[ "${ro_names["${p##*/}"]}" == "$p" ]] && continue
+      echo "error: --ro: $p and ${ro_names["${p##*/}"]} would both be /ro/${p##*/}" >&2
+      exit 1
+    fi
+    ro_names["${p##*/}"]="$p"
+    RO_DIRS+=("$p")
+  done
   # -p host:port (see sbx_start_egress). The host checks use the address as
   # given (host.containers.internal only exists inside container nets); the
   # relay reaches host loopback through host.containers.internal.
@@ -316,11 +333,12 @@ sbx_resolve_model() {
 }
 
 # sbx_resolve_egress — what the session may reach. Reads WORKDIR_ABS,
-# NET_ARGS, MODEL_URL, MODEL_PORT, WORK, RESUME, SESSION_BASE, SESSION_ID,
-# EXT_PROXY, EXT_PORT, EXT_TARGET and UPSTREAM_PORT. Sets NET_ENTRIES (the
-# allowlist), HOST_PORTS, NET_SETS, OPEN_EGRESS, PROXY_TRUSTED (the trusted
-# host ports, comma-separated host.containers.internal:PORT), CAPS
-# (sbx_caps_lines), RELAY_SPECS (-p) and MODE_TAG (for the log lines).
+# NET_ARGS, MODEL_URL, MODEL_PORT, WORK, RO_DIRS, RESUME, SESSION_BASE,
+# SESSION_ID, EXT_PROXY, EXT_PORT, EXT_TARGET and UPSTREAM_PORT. Sets
+# NET_ENTRIES (the allowlist), HOST_PORTS, NET_SETS, OPEN_EGRESS,
+# PROXY_TRUSTED (the trusted host ports, comma-separated
+# host.containers.internal:PORT), CAPS (sbx_caps_lines), RELAY_SPECS (-p)
+# and MODE_TAG (for the log lines).
 sbx_resolve_egress() {
   local model_net="" entries=() e p specs old_caps widened
   sbx_resolve_net "$WORKDIR_ABS" NET_ENTRIES HOST_PORTS OPEN_EGRESS NET_SETS \
@@ -363,7 +381,8 @@ sbx_resolve_egress() {
   # What this session gets, recorded with its HOME (sbx_prepare_home).
   # Resuming a HOME with more than it has had is allowed, with a warning:
   # whatever an earlier session planted in it gets the new capabilities too.
-  CAPS="$(sbx_caps_lines "$WORK" "$OPEN_EGRESS" "$PROXY_TRUSTED" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"})"
+  CAPS="$(sbx_caps_lines "$WORK" "$OPEN_EGRESS" "$PROXY_TRUSTED" \
+    "$(printf '%s\n' ${RO_DIRS[@]+"${RO_DIRS[@]}"})" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"})"
   if (( RESUME )); then
     if old_caps="$(sbx_session_caps_load "$SESSION_BASE" "$SESSION_ID")"; then
       widened="$(sbx_caps_widened "$old_caps" "$CAPS")"
@@ -546,14 +565,15 @@ sbx_prepare_home() {
 
 # sbx_sandbox_args — the sandbox's `podman run` arguments, without side
 # effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
-# EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, GIT_COVERED, AGENT_HOME,
-# MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS, RUNTIME, NOFILE, IMAGE and
-# CMD. Sets SANDBOX_ARGS.
+# EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, GIT_COVERED,
+# RO_DIRS, AGENT_HOME, MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS,
+# RUNTIME, NOFILE, IMAGE and CMD. Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
-  local t=-i rec mounts=() proxy_env=() model_env=() limits=()
+  local t=-i rec mounts=() ro_mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
   [[ -t 0 && -t 1 ]] && t=-it
   _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR" ${GIT_COVERED[@]+"${GIT_COVERED[@]}"})
+  _sbx_read0 ro_mounts < <(sbx_ro_mount_args ${RO_DIRS[@]+"${RO_DIRS[@]}"})
   _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$NOFILE")
   if [[ -n "$EXT_PROXY" ]]; then
     _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
@@ -572,7 +592,7 @@ sbx_sandbox_args() {
     --userns=keep-id:uid=1000,gid=1000
     --network "$NET_NAME"
     --user 1000:1000
-    "${mounts[@]}" -v "$AGENT_HOME:/home/agent:z" -w /work
+    "${mounts[@]}" ${ro_mounts[@]+"${ro_mounts[@]}"} -v "$AGENT_HOME:/home/agent:z" -w /work
     ${model_env[@]+"${model_env[@]}"}
     ${CA_PEM:+-e SBX_EXTRA_CA_PEM}
     "${proxy_env[@]}"
@@ -591,11 +611,13 @@ sbx_sandbox_args() {
 }
 
 # sbx_run_sandbox — run the sandbox and return its exit status. Reads
-# SANDBOX_ARGS, MODEL_ENV and CA_PEM, and for the log line IMAGE,
+# SANDBOX_ARGS, MODEL_ENV and CA_PEM, and for the log lines RO_DIRS, IMAGE,
 # WORKDIR_ABS, WORK, AGENT_HOME, CMD and MODE_TAG. MODEL_ENV and the extra CAs are exported in
 # a subshell, into this podman process only (the subshell resets the traps,
 # so the session cleanup still runs once, in sbx_main's shell).
 sbx_run_sandbox() {
+  local d
+  for d in ${RO_DIRS[@]+"${RO_DIRS[@]}"}; do echo ">> ro: $d at /ro/${d##*/}"; done
   echo ">> sandbox [$SBX_USECASE]: image=$IMAGE workdir=$WORKDIR_ABS work=$WORK agent_home=$AGENT_HOME cmd=${CMD[*]}${MODE_TAG}"
   (
     if (( ${#MODEL_ENV[@]} )); then export "${MODEL_ENV[@]}"; fi

@@ -74,15 +74,18 @@ assert_no_match "metadata: invalid lines are dropped on touch" 'junk' "$(cat "$B
 # ------------------------------------------------------- capabilities
 caps() { sbx_caps_lines "$@" | tr '\n' '|'; }
 assert_eq "caps: lines"  "host 8000|host 9443|net example.com|net registry.npmjs.org|work overlay|" \
-  "$(caps overlay 0 host.containers.internal:8000,host.containers.internal:9443 registry.npmjs.org example.com)"
-assert_eq "caps: @all"    "open|work rw|" "$(caps rw 1 "")"
+  "$(caps overlay 0 host.containers.internal:8000,host.containers.internal:9443 "" registry.npmjs.org example.com)"
+assert_eq "caps: @all"    "open|work rw|" "$(caps rw 1 "" "")"
+assert_eq "caps: --ro, one per line" "ro /a b|ro /c|work none|" "$(caps none 0 "" $'/c\n/a b')"
 
 C="$T_TMP/caps"; mkdir -p "$C/code-1-1"
 assert_fails "caps: no file on the first load"  sbx_session_caps_load "$C" code-1-1
-sbx_session_caps_save "$C" code-1-1 "$(sbx_caps_lines overlay 0 "" a.example)"
+sbx_session_caps_save "$C" code-1-1 "$(sbx_caps_lines overlay 0 "" "" a.example)"
 assert_eq "caps: saved and loaded" "net a.example|work overlay|" "$(sbx_session_caps_load "$C" code-1-1 | tr '\n' '|')"
-sbx_session_caps_save "$C" code-1-1 "$(sbx_caps_lines rw 0 "" b.example)"
+sbx_session_caps_save "$C" code-1-1 "$(sbx_caps_lines rw 0 "" "" b.example)"
 assert_eq "caps: saving is a union" "net a.example|net b.example|work overlay|work rw|" "$(sbx_session_caps_load "$C" code-1-1 | tr '\n' '|')"
+sbx_session_caps_save "$C" code-1-1 "$(sbx_caps_lines rw 0 "" "/src/x y")"
+assert_match "caps: a --ro directory is saved and loaded" '\|ro /src/x y\|' "|$(sbx_session_caps_load "$C" code-1-1 | tr '\n' '|')"
 printf 'work overlay\n$(id) junk\nwork bogus\n' > "$C/.code-1-1.caps"
 assert_eq "caps: invalid lines are dropped" "work overlay|" "$(sbx_session_caps_load "$C" code-1-1 | tr '\n' '|')"
 echo precious > "$T_TMP/victim2"; rm -f "$C/.code-1-1.caps"; ln -s "$T_TMP/victim2" "$C/.code-1-1.caps"
@@ -94,20 +97,23 @@ widened() {
   local o=(); while [[ "$1" != -- ]]; do o+=("$1"); shift; done; shift
   sbx_caps_widened "$(sbx_caps_lines "${o[@]}")" "$(sbx_caps_lines "$@")" | tr '\n' ' '
 }
-assert_eq "widened: equal caps"                 "" "$(widened overlay 0 "" -- overlay 0 "")"
-assert_eq "widened: narrower work"              "" "$(widened rw 0 "" -- ro 0 "")"
-assert_eq "widened: none < ro < overlay"        "work overlay " "$(widened ro 0 "" -- overlay 0 "")"
-assert_eq "widened: rw after overlay"           "work rw " "$(widened overlay 0 "" -- rw 0 "")"
-assert_eq "widened: rw+git after rw"            "work rw+git " "$(widened rw 0 "" -- rw+git 0 "")"
-assert_eq "widened: @all"                       "@all " "$(widened overlay 0 "" -- overlay 1 "")"
-assert_eq "widened: new host port"              "host:9443 " "$(widened overlay 0 host.containers.internal:8000 -- overlay 0 host.containers.internal:8000,host.containers.internal:9443)"
-assert_eq "widened: new entry"                  "b.example " "$(widened overlay 0 "" a.example -- overlay 0 "" a.example b.example)"
-assert_eq "widened: a name after @all is covered" "" "$(widened overlay 1 "" -- overlay 0 "" github.com)"
+assert_eq "widened: equal caps"                 "" "$(widened overlay 0 "" "" -- overlay 0 "" "")"
+assert_eq "widened: narrower work"              "" "$(widened rw 0 "" "" -- ro 0 "" "")"
+assert_eq "widened: none < ro < overlay"        "work overlay " "$(widened ro 0 "" "" -- overlay 0 "" "")"
+assert_eq "widened: rw after overlay"           "work rw " "$(widened overlay 0 "" "" -- rw 0 "" "")"
+assert_eq "widened: rw+git after rw"            "work rw+git " "$(widened rw 0 "" "" -- rw+git 0 "" "")"
+assert_eq "widened: @all"                       "@all " "$(widened overlay 0 "" "" -- overlay 1 "" "")"
+assert_eq "widened: new host port"              "host:9443 " "$(widened overlay 0 host.containers.internal:8000 "" -- overlay 0 host.containers.internal:8000,host.containers.internal:9443 "")"
+assert_eq "widened: new entry"                  "b.example " "$(widened overlay 0 "" "" a.example -- overlay 0 "" "" a.example b.example)"
+assert_eq "widened: a name after @all is covered" "" "$(widened overlay 1 "" "" -- overlay 0 "" "" github.com)"
 assert_eq "widened: an IP literal after @all is covered" "" \
-  "$(widened overlay 1 "" -- overlay 0 "" 10.0.0.5:8080 '[fd00::1]:443')"
+  "$(widened overlay 1 "" "" -- overlay 0 "" "" 10.0.0.5:8080 '[fd00::1]:443')"
 assert_eq "widened: a host port after @all is covered" "" \
-  "$(widened overlay 1 "" -- overlay 0 host.containers.internal:9443)"
-assert_eq "widened: work after @all is still new" "work rw " "$(widened overlay 1 "" -- rw 0 "")"
+  "$(widened overlay 1 "" "" -- overlay 0 host.containers.internal:9443 "")"
+assert_eq "widened: a new --ro directory"      "ro /b " "$(widened overlay 0 "" /a -- overlay 0 "" $'/a\n/b')"
+assert_eq "widened: the same --ro directory"   "" "$(widened overlay 0 "" /a -- overlay 0 "" /a)"
+assert_eq "widened: --ro after @all is still new" "ro /a " "$(widened overlay 1 "" "" -- overlay 0 "" /a)"
+assert_eq "widened: work after @all is still new" "work rw " "$(widened overlay 1 "" "" -- rw 0 "" "")"
 
 # Pruning also removes the caps file.
 mk code-700-7 700; mk code-800-8 800

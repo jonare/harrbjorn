@@ -31,7 +31,7 @@ _harrbjorn() {
   if (( COMP_CWORD == 1 )); then
     COMPREPLY=($(compgen -W "code security help completion" -- "$cur"))
   elif [[ "$cmd" == code || "$cmd" == security ]] && [[ "$cur" == -* ]]; then
-    COMPREPLY=($(compgen -W "-w --net --work -p --ca-cert --rebuild --resume --resume= --sessions -h --help -- -" -- "$cur"))
+    COMPREPLY=($(compgen -W "-w --net --work --ro -p --ca-cert --rebuild --resume --resume= --sessions -h --help -- -" -- "$cur"))
   fi
   return 0
 }
