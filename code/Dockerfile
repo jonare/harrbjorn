@@ -37,6 +37,7 @@ RUN --mount=type=secret,id=sbx_ca \
         xxd \
         tmux \
         strace \
+        poppler-utils \
         file \
         vim \
         less \
