@@ -34,9 +34,10 @@ sbx_write_proxy_policy() {
   python3 -I "$SCRIPT_DIR/lib/policy.py" write "$@"
 }
 
-# sbx_start_proxy S RUNTIME NOFILE OPEN [UPSTREAM_PORT] — start PROXY_NAME for
+# sbx_start_proxy S RUNTIME HARD OPEN [UPSTREAM_PORT] — start PROXY_NAME for
 # session S with the config in POLICY_DIR, under RUNTIME with the nofile
-# limit NOFILE, and wait until it answers. OPEN (1 for @all) is only shown.
+# limits from the host's hard limit HARD (sbx_nofile_args), and wait until
+# it answers. OPEN (1 for @all) is only shown.
 # Without UPSTREAM_PORT it is the sandbox's egress: on pasta's default
 # network (real egress + host.containers.internal) and on the session net
 # NET_NAME (reaches the sandbox).
@@ -51,9 +52,9 @@ sbx_write_proxy_policy() {
 # resolves and connects itself, so the ACL and IP filter hold for the
 # address it dials; the external proxy's own lookups do not matter.
 sbx_start_proxy() {
-  local s="$1" runtime="$2" nofile="$3" open="$4" upstream="${5:-}"
+  local s="$1" runtime="$2" hard="$3" open="$4" upstream="${5:-}"
   local dns ns tag="" ip ready=0 _ limits=()
-  _sbx_read0 limits < <(sbx_nofile_args "$runtime" "$nofile")
+  _sbx_read0 limits < <(sbx_nofile_args "$runtime" "$hard")
   # resolv.conf (RESOLV_CONF) is bind-mounted, not left to the networks: a
   # multi-homed container's resolv.conf comes from the internal net, whose
   # nameserver (aardvark) answers NXDOMAIN for every external name — and

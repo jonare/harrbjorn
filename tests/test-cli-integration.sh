@@ -119,6 +119,24 @@ hb code --work none sh -c 'echo "nofile=$(ulimit -Sn):$(ulimit -Hn)"'
 assert_eq    "nofile: exit 0"                            0 "$RC"
 assert_eq    "nofile: the agent's limit"                 "$want:$want" "$(val nofile)"
 
+# A guest that walks more than 65536 files (du over a source tree): krun's
+# virtio-fs server holds one host fd for every inode the guest has looked
+# up, so the VMM needs the host's hard limit, not the guest's 65536.
+# Otherwise every open in the guest fails with EMFILE from then on, even
+# loading libc for a new process.
+if [[ "${SBX_RUNTIME:-krun}" == krun ]] && (( $(ulimit -Hn) >= 150000 )); then
+  MANY="$T_TMP/many-files"; mkdir -p "$MANY"
+  ( cd "$MANY" && seq -f 'f%.0f' 1 70000 | xargs touch )
+  hb code --work none --ro "$MANY" sh -c 'du -s /ro/many-files >/dev/null 2>&1
+/bin/true 2>/dev/null && echo spawn=ok || echo spawn=fail
+echo "count=$(ls /ro/many-files 2>/dev/null | wc -l)"'
+  assert_eq  "many files: exit 0"                        0 "$RC"
+  assert_eq  "many files: processes start after du"      ok "$(val spawn)"
+  assert_eq  "many files: all of them listed"            70000 "$(val count)"
+else
+  echo "SKIP  many files: needs krun and a host hard nofile limit >= 150000"
+fi
+
 # ---- workdir: overlay (default) --------------------------------------------------
 mkdir -p "$WD/.git"; echo ref > "$WD/.git/HEAD"; echo old > "$WD/f.txt"
 before="$(tree "$WD")"

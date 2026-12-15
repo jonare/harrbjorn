@@ -104,8 +104,12 @@ leaves out its tool list and the tools' guidelines, including those of
 extensions; describe the tools in `SYSTEM.md` instead.
 
 pi extensions go in `/usr/local/share/pi/agent/extensions/` (`.ts` or
-`.js` files, or directories with an `index.ts`). pi loads them from the
-image, so the agent cannot change their code.
+`.js` files, or directories with an `index.ts`), and skills in
+`/usr/local/share/pi/agent/skills/` (directories with a `SKILL.md`). pi
+loads both from the image, so the agent cannot change them. Custom agents
+for pi-subagents go in `/usr/local/share/pi/agent/agents/`; pi-subagents
+only looks in HOME, so they are copied into `~/.pi/agent/agents/image/` at
+every start, like `SYSTEM.md`.
 
 ## Usage
 

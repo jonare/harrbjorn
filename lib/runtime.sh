@@ -48,16 +48,33 @@ sbx_nofile_limit() {
   if [[ "$1" == unlimited ]] || (( $1 > 65536 )); then echo 65536; else echo "$1"; fi
 }
 
-# sbx_nofile_args RUNTIME NOFILE — the `podman run` arguments for the
-# nofile limit NOFILE under RUNTIME, NUL-separated. --ulimit sets the
-# container process; under krun that is the VMM on the host (with its
-# virtio-fs fds) only: krun drops the OCI rlimits on the way into the
-# guest, whose processes would start with the kernel default 1024/4096
-# (EMFILE in node). libkrun's guest init sets them from KRUN_RLIMITS
-# (RESOURCE=CUR:MAX, 7 = RLIMIT_NOFILE).
+# sbx_vmm_nofile_limit HARD — nofile limit for krun's VMM process on the
+# host: the host's hard limit HARD, capped at 1048576 (the kernel's default
+# fs.nr_open). The VMM's virtio-fs server holds one host fd for every inode
+# the guest has looked up, so a guest walking a tree of more than 65536
+# files (du or rg over a source tree) exhausts a 65536 limit, and every
+# open in the guest then fails with EMFILE, even loading libc.
+sbx_vmm_nofile_limit() {
+  if [[ "$1" == unlimited ]] || (( $1 > 1048576 )); then echo 1048576; else echo "$1"; fi
+}
+
+# sbx_nofile_args RUNTIME HARD — the `podman run` arguments for the nofile
+# limits under RUNTIME, from the host's hard limit HARD (`ulimit -Hn`),
+# NUL-separated. --ulimit sets the container process: under crun the
+# agent's own, which gets sbx_nofile_limit. Under krun it is only the VMM on
+# the host, which gets sbx_vmm_nofile_limit: krun drops the OCI rlimits on
+# the way into the guest, whose processes would start with the kernel
+# default 1024/4096 (EMFILE in node). libkrun's guest init sets them from
+# KRUN_RLIMITS (RESOURCE=CUR:MAX, 7 = RLIMIT_NOFILE) to sbx_nofile_limit.
 sbx_nofile_args() {
-  printf '%s\0' --ulimit "nofile=$2:$2"
-  if [[ "$1" == krun ]]; then printf '%s\0' -e "KRUN_RLIMITS=7=$2:$2"; fi
+  local guest vmm
+  guest="$(sbx_nofile_limit "$2")"
+  if [[ "$1" == krun ]]; then
+    vmm="$(sbx_vmm_nofile_limit "$2")"
+    printf '%s\0' --ulimit "nofile=$vmm:$vmm" -e "KRUN_RLIMITS=7=$guest:$guest"
+  else
+    printf '%s\0' --ulimit "nofile=$guest:$guest"
+  fi
 }
 
 # ---------------------------------------------------------------- images

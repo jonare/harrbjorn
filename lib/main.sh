@@ -12,7 +12,7 @@ sbx_main() {
   local RESUME=0 RESUME_ID="" LIST_SESSIONS=0
   local EXT_PROXY="" EXT_HOST="" EXT_PORT="" EXT_TARGET="" EXT_FROM_HOST=""
   # sbx_load_config
-  local MEMORY="" CPUS="" PIDS="" NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM="" LAYER=""
+  local MEMORY="" CPUS="" PIDS="" HOST_NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM="" LAYER=""
   # sbx_resolve_session, sbx_resolve_model, sbx_resolve_egress
   local SESSION_BASE="" SESSION_ID="" MODEL_ENV=() MODEL_URL="" MODEL_PORT=""
   local NET_ENTRIES=() HOST_PORTS=() NET_SETS=() OPEN_EGRESS=0 PROXY_TRUSTED="" CAPS="" RELAY_SPECS=() MODE_TAG=""
@@ -163,7 +163,7 @@ sbx_parse_args() {
 }
 
 # sbx_load_config — .env and the settings. Reads EXT_PROXY, CA_FILES and
-# WORKDIR_ABS. Sets MEMORY, CPUS, PIDS, NOFILE, LOCALE, RUNTIME,
+# WORKDIR_ABS. Sets MEMORY, CPUS, PIDS, HOST_NOFILE, LOCALE, RUNTIME,
 # UPSTREAM_PORT, KEEP_SESSIONS, CA_PEM (every extra CA, as PEM) and LAYER.
 sbx_load_config() {
   # Settings come from the environment (also the CLI's presets, such as
@@ -175,7 +175,7 @@ sbx_load_config() {
   MEMORY="${SBX_MEMORY:-4g}"
   CPUS="${SBX_CPUS:-2}"
   PIDS="${SBX_PIDS:-1024}"
-  NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
+  HOST_NOFILE="$(ulimit -Hn)"   # the containers' nofile limits derive from it (sbx_nofile_args)
   # The terminal locale, injected as -e LANG so the host keyboard's
   # multi-byte UTF-8 (å/ø/æ) works in interactive mode (the image defaults to
   # the same). It must be a locale the image generated: nb_NO.UTF-8 (default)
@@ -458,7 +458,7 @@ sbx_build_images() {
 }
 
 # sbx_start_egress — the session's network and its only way out. Reads S,
-# RUNTIME, NOFILE, OPEN_EGRESS, PROXY_TRUSTED, NET_ENTRIES and, with -p,
+# RUNTIME, HOST_NOFILE, OPEN_EGRESS, PROXY_TRUSTED, NET_ENTRIES and, with -p,
 # EXT_PROXY, EXT_FROM_HOST, RELAY_SPECS and UPSTREAM_PORT. Sets PROXY_NAME,
 # RELAY_NAME and RELAY_IP.
 #
@@ -477,7 +477,7 @@ sbx_start_egress() {
   PROXY_NAME="sbx-$S-proxy"
   if [[ -z "$EXT_PROXY" ]]; then
     sbx_proxy_config "$S" "$OPEN_EGRESS" "$PROXY_TRUSTED" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
-    sbx_start_proxy "$S" "$RUNTIME" "$NOFILE" "$OPEN_EGRESS"
+    sbx_start_proxy "$S" "$RUNTIME" "$HOST_NOFILE" "$OPEN_EGRESS"
     return 0
   fi
   RELAY_NAME="sbx-$S-relay"
@@ -486,7 +486,7 @@ sbx_start_egress() {
   # The trusted host ports go through the relay only, never through
   # Smokescreen.
   sbx_proxy_config "$S" "$OPEN_EGRESS" "" ${NET_ENTRIES[@]+"${NET_ENTRIES[@]}"} || exit 1
-  sbx_start_proxy "$S" "$RUNTIME" "$NOFILE" "$OPEN_EGRESS" "$UPSTREAM_PORT"
+  sbx_start_proxy "$S" "$RUNTIME" "$HOST_NOFILE" "$OPEN_EGRESS" "$UPSTREAM_PORT"
   if ! sbx_burp_chained "$PROXY_NAME" "$EXT_FROM_HOST"; then
     echo "error: -p: $EXT_PROXY does not send requests on to harrbjorn's proxy (canary never arrived). Make it the external proxy's upstream — in Burp: Settings > Network > Connections > Upstream proxy servers: destination host *, proxy 127.0.0.1:$UPSTREAM_PORT. Fail-closed: session not started." >&2
     exit 1
@@ -567,14 +567,14 @@ sbx_prepare_home() {
 # effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
 # EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, GIT_COVERED,
 # RO_DIRS, AGENT_HOME, MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS,
-# RUNTIME, NOFILE, IMAGE and CMD. Sets SANDBOX_ARGS.
+# RUNTIME, HOST_NOFILE, IMAGE and CMD. Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
   local t=-i rec mounts=() ro_mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
   [[ -t 0 && -t 1 ]] && t=-it
   _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR" ${GIT_COVERED[@]+"${GIT_COVERED[@]}"})
   _sbx_read0 ro_mounts < <(sbx_ro_mount_args ${RO_DIRS[@]+"${RO_DIRS[@]}"})
-  _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$NOFILE")
+  _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$HOST_NOFILE")
   if [[ -n "$EXT_PROXY" ]]; then
     _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
   else

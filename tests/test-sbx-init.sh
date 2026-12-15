@@ -147,6 +147,49 @@ assert_eq "extensions: a broken list is replaced"     "$PE" "$(ext_list)"
 rm -rf "$H/.pi"; baked_init
 assert_eq "extensions: listed on an empty HOME"       "$PE" "$(ext_list)"
 
+# pi skills in the image: a skills directory in the image's pi directory is
+# listed in pi's settings ("skills") at every run, like the extensions, so pi
+# advertises them and reads them from the read-only image.
+PK="$PD/skills"
+skill_list() { python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("skills",[])))' "$SJ" 2>/dev/null; }
+rm -rf "$H/.pi" "$PK"; baked_init
+assert_eq "skills: none in the image, none listed"    "" "$(skill_list)"
+mkdir -p "$PK/recon"; echo skill > "$PK/recon/SKILL.md"
+echo '{"skills":["/own/skills"],"theme":"dark"}' > "$SJ"; baked_init
+assert_eq "skills: the image's listed, the agent's kept" "/own/skills $PK" "$(skill_list)"
+assert_match "skills: other settings kept"            '"theme": ?"dark"' "$(cat "$SJ")"
+baked_init
+assert_eq "skills: listed once"                       "/own/skills $PK" "$(skill_list)"
+echo '{"skills":"garbage"}' > "$SJ"; baked_init
+assert_eq "skills: a broken list is replaced"         "$PK" "$(skill_list)"
+rm -rf "$H/.pi"; baked_init
+assert_eq "skills: listed on an empty HOME"           "$PK" "$(skill_list)"
+
+# pi-subagents custom agents in the image: pi-subagents discovers user agents
+# only in $HOME/.pi/agent/agents/ (recursively), which the agent controls
+# between runs. Every run installs the image's agents afresh in a
+# subdirectory of their own (a planted symlink is replaced, not followed),
+# and leaves the agent's own agents next to it alone. Without agents in the
+# image, a copy from an earlier run is removed.
+PA="$PD/agents"; HA="$H/.pi/agent/agents"; HI="$HA/image"
+rm -rf "$H/.pi" "$PA"; baked_init
+if [[ -e "$HI" ]]; then bad "agents: none in the image, none installed" "exists"; else ok "agents: none in the image, none installed"; fi
+mkdir -p "$PA/sub"; echo hunter > "$PA/hunter.md"; echo nested > "$PA/sub/nested.md"
+mkdir -p "$HA"; echo own > "$HA/own.md"; baked_init
+assert_eq "agents: the image's installed"             hunter "$(cat "$HI/hunter.md" 2>/dev/null)"
+assert_eq "agents: subdirectories installed"          nested "$(cat "$HI/sub/nested.md" 2>/dev/null)"
+assert_eq "agents: the agent's own kept"              own "$(cat "$HA/own.md" 2>/dev/null)"
+echo edited > "$HI/hunter.md"; echo extra > "$HI/extra.md"; baked_init
+assert_eq "agents: an edited copy is restored"        hunter "$(cat "$HI/hunter.md" 2>/dev/null)"
+if [[ -e "$HI/extra.md" ]]; then bad "agents: an added file is removed" "exists"; else ok "agents: an added file is removed"; fi
+rm -rf "$HI"; ln -s "$T_TMP/elsewhere" "$HI"; baked_init
+if [[ -L "$HI" ]]; then bad "agents: a planted symlink is replaced" "still a symlink"; else ok "agents: a planted symlink is replaced"; fi
+if [[ -e "$T_TMP/elsewhere/hunter.md" ]]; then bad "agents: the symlink is not followed" "target written"; else ok "agents: the symlink is not followed"; fi
+assert_eq "agents: installed in its place"            hunter "$(cat "$HI/hunter.md" 2>/dev/null)"
+rm -rf "$PA"; baked_init
+if [[ -e "$HI" ]]; then bad "agents: removed when the image has none" "exists"; else ok "agents: removed when the image has none"; fi
+assert_eq "agents: the agent's own kept without image agents" own "$(cat "$HA/own.md" 2>/dev/null)"
+
 # Extra CA from the host (SBX_EXTRA_CA_PEM, from --ca-cert/SBX_CA_CERTS): one
 # combined bundle (system store + CA) in $HOME, and the tools' CA variables
 # point at it. Without a CA nothing is touched.

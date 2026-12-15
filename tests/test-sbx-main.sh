@@ -39,6 +39,34 @@ assert_opt "nofile/krun: sandbox guest limit"       SR -e 'KRUN_RLIMITS=7=2048:2
 assert_opt "nofile/krun: proxy guest limit"         P  -e 'KRUN_RLIMITS=7=2048:2048'
 assert_opt "nofile/krun: sandbox VMM limit kept"    SR --ulimit 'nofile=2048:2048'
 assert_opt "nofile/krun: proxy VMM limit kept"      P  --ulimit 'nofile=2048:2048'
+# Under krun the VMM's limit is the host's hard limit, not the guest's: its
+# virtio-fs server holds one host fd for every inode the guest has looked up,
+# so a guest walking a tree of more than 65536 files (du over a source tree)
+# exhausts a 65536 limit and every open in the guest fails with EMFILE. The
+# guest keeps 65536. Capped at 1048576, the kernel's default fs.nr_open.
+nofile_args() { bash -c 'source "$1/lib/sandbox.sh"; sbx_nofile_args "$2" "$3" | tr "\0" " "' _ "$HR" "$@"; }
+vmm_limit() { bash -c 'source "$1/lib/sandbox.sh"; sbx_vmm_nofile_limit "$2"' _ "$HR" "$1"; }
+assert_eq "nofile: VMM limit is the host's hard limit"  524288  "$(vmm_limit 524288)"
+assert_eq "nofile: VMM limit capped at 1048576"         1048576 "$(vmm_limit 4194304)"
+assert_eq "nofile: VMM limit for unlimited is the cap"  1048576 "$(vmm_limit unlimited)"
+assert_eq "nofile/krun: VMM gets the hard limit, guest 65536" \
+  "--ulimit nofile=1048576:1048576 -e KRUN_RLIMITS=7=65536:65536 " "$(nofile_args krun 1048576)"
+assert_eq "nofile/crun: the container gets 65536" \
+  "--ulimit nofile=65536:65536 " "$(nofile_args crun 1048576)"
+assert_eq "nofile/krun: a low hard limit for both" \
+  "--ulimit nofile=2048:2048 -e KRUN_RLIMITS=7=2048:2048 " "$(nofile_args krun 2048)"
+# The wiring: sbx_main passes the host's hard limit, so the VMMs get it.
+# Needs a host hard limit above 65536 to tell the two apart.
+if (( $(ulimit -Hn) >= 100000 )); then
+  ( ulimit -Sn 100000 && ulimit -Hn 100000 && MAIN_RUNTIME=krun run_main true )
+  sandbox_run SR; proxy_run P
+  assert_opt "nofile/krun: sandbox VMM gets the hard limit" SR --ulimit 'nofile=100000:100000'
+  assert_opt "nofile/krun: proxy VMM gets the hard limit"   P  --ulimit 'nofile=100000:100000'
+  assert_opt "nofile/krun: sandbox guest stays at 65536"    SR -e 'KRUN_RLIMITS=7=65536:65536'
+  assert_opt "nofile/krun: proxy guest stays at 65536"      P  -e 'KRUN_RLIMITS=7=65536:65536'
+else
+  echo "SKIP  nofile/krun wiring above 65536: host hard limit $(ulimit -Hn)"
+fi
 
 # Without a model (SBX_MODEL_BASE_URL) the sandbox still starts (bash, pi
 # against a provider the agent logs in to itself): only a warning, and no

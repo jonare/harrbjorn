@@ -211,24 +211,41 @@ if os.path.isfile(prompt):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(prompt, dst)
 
-# ------------------------------------------------- pi extensions (code)
-# An extensions directory in the image's pi directory (from a layer) is
-# listed in pi's settings at every run. pi loads the code where it is, in
-# the read-only image, so the agent cannot change it; it can only drop the
-# entry, until the next run. The agent's own entries are kept.
-ext_dir = os.path.join(baked_dir, "extensions")
-if os.path.isdir(ext_dir):
+# ------------------------------------- pi extensions (code) and skills
+# An extensions or skills directory in the image's pi directory (from a
+# layer) is listed in pi's settings ("extensions", "skills") at every run.
+# pi loads them where they are, in the read-only image, so the agent cannot
+# change them; it can only drop the entry, until the next run. The agent's
+# own entries are kept.
+for key in ("extensions", "skills"):
+    res_dir = os.path.join(baked_dir, key)
+    if not os.path.isdir(res_dir):
+        continue
     ps = os.path.join(home, ".pi", "agent", "settings.json")
     os.makedirs(os.path.dirname(ps), exist_ok=True)
     try:
         with open(ps) as f: psd = json.load(f)
     except (FileNotFoundError, ValueError):
         psd = {}
-    if not isinstance(psd.get("extensions"), list):
-        psd["extensions"] = []
-    if ext_dir not in psd["extensions"]:
-        psd["extensions"].append(ext_dir)
+    if not isinstance(psd.get(key), list):
+        psd[key] = []
+    if res_dir not in psd[key]:
+        psd[key].append(res_dir)
     with open(ps, "w") as f: json.dump(psd, f, indent=2)
+
+# ------------------------------------------- pi-subagents custom agents
+# pi-subagents discovers user agents only in $HOME/.pi/agent/agents/
+# (recursively), which is agent-controlled between runs. An agents
+# directory in the image's pi directory is installed afresh at every run in
+# a subdirectory of its own, image/: whatever is in its place is removed
+# first, never followed. The agent's own agents next to it are kept.
+# Without agents in the image, a copy from an earlier run is removed.
+agents_src = os.path.join(baked_dir, "agents")
+agents_dst = os.path.join(home, ".pi", "agent", "agents", "image")
+if os.path.isdir(agents_src):
+    replace_tree(agents_src, agents_dst)
+else:
+    clear(agents_dst)
 
 # ------------------------------------------------------ pi terminal UI
 # pi's fullscreen TUI (its default) captures the mouse and copies a

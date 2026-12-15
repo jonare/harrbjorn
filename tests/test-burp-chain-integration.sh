@@ -73,10 +73,10 @@ O_IP="$($PODMAN inspect -f '{{(index .NetworkSettings.Networks "podman").IPAddre
 # ---- Smokescreen via production's sbx_start_proxy (upstream mode) ----------
 # As in sbx_main with -p: the target as an IP literal (--net), no other
 # entries, and no trusted host ports (they go via the relay).
-STATE_DIR="$T_TMP/state" NET_NAME="" NOFILE="$(sbx_nofile_limit "$(ulimit -Hn)")"
+STATE_DIR="$T_TMP/state" NET_NAME="" HOST_NOFILE="$(ulimit -Hn)"
 start_stack() { # name open(0|1) port
   PROXY_NAME="$1"; STACKS+=("$1")
-  ( sbx_proxy_config "$1" "$2" "" "$O_IP:8080" && sbx_start_proxy "$1" "$SBX_RUNTIME" "$NOFILE" "$2" "$3" ) \
+  ( sbx_proxy_config "$1" "$2" "" "$O_IP:8080" && sbx_start_proxy "$1" "$SBX_RUNTIME" "$HOST_NOFILE" "$2" "$3" ) \
     || die "sbx_start_proxy ($1)"
 }
 # start_burp UPSTREAM_PORT|"" — fake Burp on the host's loopback; sets BURP_PORT
