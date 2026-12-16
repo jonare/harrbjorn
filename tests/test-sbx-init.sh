@@ -99,6 +99,23 @@ assert_eq       "effort: unknown: not reasoning" ""     "$(jq_ "$MJ" "${P[@]}" m
 model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m4
 assert_eq       "effort: unset: not reasoning"  ""      "$(jq_ "$MJ" "${P[@]}" models 0 reasoning)"
 
+# SBX_MODEL_COMPACTION_RESERVE: pi's compaction.reserveTokens, which caps the
+# compaction summary (0.8x, the turn prefix 0.5x). A reasoning model's
+# thinking counts against that cap.
+rm -f "$SJ"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m5 SBX_MODEL_COMPACTION_RESERVE=40000
+assert_eq       "reserve: written"              40000   "$(jq_ "$SJ" compaction reserveTokens)"
+echo '{"compaction":{"enabled":false,"reserveTokens":1}}' > "$SJ"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m5 SBX_MODEL_COMPACTION_RESERVE=30000
+assert_eq       "reserve: replaced"             30000   "$(jq_ "$SJ" compaction reserveTokens)"
+assert_eq       "reserve: other keys kept"      False   "$(jq_ "$SJ" compaction enabled)"
+echo '{"compaction":"garbage"}' > "$SJ"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m5 SBX_MODEL_COMPACTION_RESERVE=30000
+assert_eq       "reserve: broken section replaced" 30000 "$(jq_ "$SJ" compaction reserveTokens)"
+rm -f "$SJ"
+model_init SBX_MODEL_BASE_URL=https://llm.example.net/v1 SBX_MODEL=m5 SBX_MODEL_COMPACTION_RESERVE=lots
+assert_eq       "reserve: not a number: unset"  ""      "$(jq_ "$SJ" compaction reserveTokens)"
+
 # Empty HOME: the first run seeds everything.
 rm -rf "$H"; mkdir -p "$H"
 assert_ok "init on an empty HOME" init

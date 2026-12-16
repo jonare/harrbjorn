@@ -283,10 +283,11 @@ sbx_resolve_session() {
 # The model comes from env/.env, never from the repo (it is public):
 # SBX_MODEL_BASE_URL (OpenAI-compatible, e.g. vLLM's .../v1), SBX_MODEL,
 # SBX_MODEL_API_KEY and optional SBX_MODEL_CONTEXT_WINDOW /
-# SBX_MODEL_MAX_TOKENS / SBX_MODEL_REASONING_EFFORT. sbx-init.sh writes pi's
-# models.json from them.
+# SBX_MODEL_MAX_TOKENS / SBX_MODEL_REASONING_EFFORT /
+# SBX_MODEL_COMPACTION_RESERVE. sbx-init.sh writes pi's models.json and
+# settings.json from them.
 SBX_MODEL_VARS=(SBX_MODEL SBX_MODEL_API_KEY SBX_MODEL_CONTEXT_WINDOW SBX_MODEL_MAX_TOKENS
-                SBX_MODEL_REASONING_EFFORT)
+                SBX_MODEL_REASONING_EFFORT SBX_MODEL_COMPACTION_RESERVE)
 
 # sbx_resolve_model — the model from SBX_MODEL_* (env/.env, see
 # SBX_MODEL_VARS), or the usecase's own SBX_<COMMAND>_MODEL_*
