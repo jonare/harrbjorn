@@ -110,7 +110,11 @@ pi extensions go in `/usr/local/share/pi/agent/extensions/` (`.ts` or
 loads both from the image, so the agent cannot change them. Custom agents
 for pi-subagents go in `/usr/local/share/pi/agent/agents/`; pi-subagents
 only looks in HOME, so they are copied into `~/.pi/agent/agents/image/` at
-every start, like `SYSTEM.md`.
+every start, like `SYSTEM.md`. A `subagent-config.json` in
+`/usr/local/share/pi/agent/` is pi-subagents' config, e.g.
+`{"timeoutMs": 7200000}` to raise its 30-minute run deadline. It is merged
+into `~/.pi/agent/extensions/subagent/config.json` at every start: its keys
+win, the agent's other keys are kept.
 
 ## Usage
 

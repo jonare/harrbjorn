@@ -255,6 +255,46 @@ if os.path.isdir(agents_src):
 else:
     clear(agents_dst)
 
+# ------------------------------------------------- pi-subagents config
+# pi-subagents reads its config (e.g. timeoutMs, the run deadline that is 30
+# minutes by default) only from $HOME/.pi/agent/extensions/subagent/
+# config.json, which is agent-controlled between runs. A
+# subagent-config.json in the image's pi directory (from a layer) is merged
+# into it at every run: the image's keys win, the agent's other keys are
+# kept. Whatever is in its place that is not a regular file (a symlink, a
+# directory) is replaced, never followed. Without one in the image, HOME's
+# is left as it is.
+sa_src = os.path.join(baked_dir, "subagent-config.json")
+if os.path.isfile(sa_src):
+    try:
+        with open(sa_src) as f: sa_baked = json.load(f)
+    except ValueError:
+        sa_baked = None
+    if not isinstance(sa_baked, dict):
+        print(f"warn: {sa_src} is not a JSON object; pi-subagents config left as it is.",
+              file=sys.stderr)
+    else:
+        sa_dir = os.path.join(home, ".pi", "agent", "extensions", "subagent")
+        if os.path.islink(sa_dir) or (os.path.exists(sa_dir) and not os.path.isdir(sa_dir)):
+            clear(sa_dir)
+        os.makedirs(sa_dir, exist_ok=True)
+        sa_dst = os.path.join(sa_dir, "config.json")
+        sa = {}
+        if os.path.isfile(sa_dst) and not os.path.islink(sa_dst):
+            try:
+                with open(sa_dst) as f: sa = json.load(f)
+            except ValueError:
+                pass
+        else:
+            clear(sa_dst)
+        if not isinstance(sa, dict):
+            sa = {}
+        sa.update(sa_baked)
+        tmp = sa_dst + ".tmp"
+        clear(tmp)
+        with open(tmp, "w") as f: json.dump(sa, f, indent=2)
+        os.replace(tmp, sa_dst)
+
 # ------------------------------------------------------ pi terminal UI
 # pi's fullscreen TUI (its default) captures the mouse and copies a
 # selection with wl-copy or OSC 52. The sandbox has no display for wl-copy,

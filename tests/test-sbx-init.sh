@@ -207,6 +207,38 @@ rm -rf "$PA"; baked_init
 if [[ -e "$HI" ]]; then bad "agents: removed when the image has none" "exists"; else ok "agents: removed when the image has none"; fi
 assert_eq "agents: the agent's own kept without image agents" own "$(cat "$HA/own.md" 2>/dev/null)"
 
+# pi-subagents config in the image: pi-subagents reads it only from
+# $HOME/.pi/agent/extensions/subagent/config.json, which the agent controls
+# between runs. A subagent-config.json in the image's pi directory is merged
+# into it at every run: the image's keys win, the agent's other keys are
+# kept, a planted symlink is replaced, not followed. Without one in the
+# image, HOME's is kept.
+PC="$PD/subagent-config.json"; HCD="$H/.pi/agent/extensions/subagent"; HC="$HCD/config.json"
+sa_key() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2],""))' "$HC" "$1" 2>/dev/null; }
+rm -rf "$H/.pi" "$PC"; baked_init
+if [[ -e "$HC" ]]; then bad "subagent config: none in the image, none installed" "exists"; else ok "subagent config: none in the image, none installed"; fi
+mkdir -p "$HCD"; echo '{"timeoutMs":60000}' > "$HC"; baked_init
+assert_eq "subagent config: none in the image, HOME's kept" 60000 "$(sa_key timeoutMs)"
+echo '{"timeoutMs":7200000}' > "$PC"
+echo '{"timeoutMs":60000,"forceTopLevelAsync":true}' > "$HC"; baked_init
+assert_eq "subagent config: the image's key wins"     7200000 "$(sa_key timeoutMs)"
+assert_eq "subagent config: the agent's other keys kept" True "$(sa_key forceTopLevelAsync)"
+echo garbage > "$HC"; baked_init
+assert_eq "subagent config: a broken file is replaced" 7200000 "$(sa_key timeoutMs)"
+rm -f "$HC"; echo '{"x":1}' > "$T_TMP/elsewhere/planted.json"; ln -s "$T_TMP/elsewhere/planted.json" "$HC"; baked_init
+if [[ -L "$HC" ]]; then bad "subagent config: a planted symlink is replaced" "still a symlink"; else ok "subagent config: a planted symlink is replaced"; fi
+assert_eq "subagent config: the symlink is not followed" '{"x":1}' "$(cat "$T_TMP/elsewhere/planted.json")"
+assert_eq "subagent config: the symlink's target not read" "" "$(sa_key x)"
+rm -rf "$HCD"; ln -s "$T_TMP/elsewhere" "$HCD"; baked_init
+if [[ -L "$HCD" ]]; then bad "subagent config: a planted directory symlink is replaced" "still a symlink"; else ok "subagent config: a planted directory symlink is replaced"; fi
+if [[ -e "$T_TMP/elsewhere/config.json" ]]; then bad "subagent config: the directory symlink is not followed" "target written"; else ok "subagent config: the directory symlink is not followed"; fi
+rm -rf "$H/.pi"; baked_init
+assert_eq "subagent config: installed on an empty HOME" 7200000 "$(sa_key timeoutMs)"
+echo '[1]' > "$PC"; rm -rf "$H/.pi"
+assert_match "subagent config: a non-object in the image warns" 'not a JSON object' "$(baked_init 2>&1)"
+if [[ -e "$HC" ]]; then bad "subagent config: a non-object in the image is not installed" "exists"; else ok "subagent config: a non-object in the image is not installed"; fi
+rm -f "$PC"
+
 # Extra CA from the host (SBX_EXTRA_CA_PEM, from --ca-cert/SBX_CA_CERTS): one
 # combined bundle (system store + CA) in $HOME, and the tools' CA variables
 # point at it. Without a CA nothing is touched.
