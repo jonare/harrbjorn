@@ -113,6 +113,14 @@ if base_url and model:
         if not isinstance(psd.get("modelThinkingLevels"), dict):
             psd["modelThinkingLevels"] = {}
         psd["modelThinkingLevels"][f"{provider_id}/{model}"] = effort
+    # SBX_MODEL_COMPACTION_RESERVE is pi's compaction.reserveTokens: it caps
+    # the compaction summary (0.8x, the turn prefix 0.5x), and a reasoning
+    # model's thinking counts against that cap.
+    reserve = os.environ.get("SBX_MODEL_COMPACTION_RESERVE", "")
+    if reserve.isdigit():
+        if not isinstance(psd.get("compaction"), dict):
+            psd["compaction"] = {}
+        psd["compaction"]["reserveTokens"] = int(reserve)
     with open(ps, "w") as f: json.dump(psd, f, indent=2)
 
 # ------------------------------------------------------- pi extensions
