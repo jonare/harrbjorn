@@ -47,6 +47,21 @@ by `>> Burp CA installed from …/cert` on stderr) was added to
 image did not pick it up — `code` mode worked, `security` mode failed with
 "self-signed certificate" on `curl` through `-p`.
 
+## The agent's scope file
+
+`harrbjorn security` always mounts `/etc/harrbjorn/scope.json` read-only
+(the contract: README «Scope for the agent»). Its exclusions are the
+`exclude-host` / `exclude-path` directives of the `--net` set files
+(`lib/net.sh`, collected into `SBX_NET_EXCL_*`, never into the proxy's
+allowlist); `lib/scope.sh` resolves the targets and writes the file per
+session on the host (`.sandbox/scope-<S>.json`, removed by the EXIT trap),
+`lib/scope.py` builds the JSON. It is fail-closed: no file, no session.
+Never move it into the workdir, never add a separate flag or env/.env
+source for the exclusions (they must travel with `--net @name`), and keep
+set files outside the workdir: the agent must not be able to write what
+governs the next session. Changing the path or the fields is a change of
+contract with the agents' instructions.
+
 ## Test coverage and red-green
 
 The code must be covered by tests — never leave a new change or fix without

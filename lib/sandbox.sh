@@ -57,12 +57,14 @@ PROXY_NAME=""    # sbx_start_egress — stops it, saves its log to SESSION_LOG, 
 RELAY_NAME=""    # sbx_start_egress, with -p — stops and removes it
 POLICY_DIR=""    # sbx_proxy_config — removes the directory
 RESOLV_CONF=""   # sbx_start_proxy — removes the file
+SCOPE_FILE=""    # sbx_scope_write (security, always) — removes the file
 BUILD_CA=""      # sbx_build_images, with extra CAs — removes the file (cleared after the builds)
 OVL_PENDING=""   # sbx_prepare_home, --work overlay; cleared by sbx_overlay_finish — says where the agent's changes are
 GIT_PENDING=""   # sbx_prepare_home, --work rw/ro/none; cleared by sbx_finish — says that its new .git entries were not checked
 
 # The modules; each test file covers one (tests/).
 source "$SCRIPT_DIR/lib/net.sh"       # --net, set files, the model endpoint, URL helpers
+source "$SCRIPT_DIR/lib/scope.sh"     # the agent's read-only scope file (scope.json)
 source "$SCRIPT_DIR/lib/session.sh"   # agent HOME, index, lock, prune, capabilities
 source "$SCRIPT_DIR/lib/egress.sh"    # proxy, relay, probes, canary
 source "$SCRIPT_DIR/lib/workdir.sh"   # guard, mounts, overlay patch, /out
@@ -104,7 +106,7 @@ sbx_cleanup() {
     [[ -n "$c" ]] && { $PODMAN rm "$c" >/dev/null 2>&1 || true; }
   done
   $PODMAN network rm "$NET_NAME" >/dev/null 2>&1 || true
-  rm -f "$RESOLV_CONF"
+  rm -f "$RESOLV_CONF" "$SCOPE_FILE"
   [[ -n "$BUILD_CA" ]] && rm -f "$BUILD_CA"
   if [[ -n "$OVL_PENDING" ]]; then
     echo "warn: overlay: the session ended before the patch was built; the agent's changes are in $OVL_PENDING/up (remove with: podman unshare rm -rf $OVL_PENDING)" >&2
@@ -165,6 +167,8 @@ sbx_reap_orphans() {
   # file and mounting it; a live older session keeps its mount alive
   # through the underlying inode either way.
   find "$STATE_DIR" -maxdepth 1 -name 'resolv-*.conf' -mmin +60 -delete \
+    >/dev/null 2>&1 || true
+  find "$STATE_DIR" -maxdepth 1 -name 'scope-*.json' -mmin +60 -delete \
     >/dev/null 2>&1 || true
   # Stale per-session proxy policy dirs, allowlist included (crashed sessions).
   find "$STATE_DIR" -maxdepth 1 -type d -name 'proxy-*' -mmin +60 \

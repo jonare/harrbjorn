@@ -15,6 +15,7 @@ sbx_main() {
   local MEMORY="" CPUS="" PIDS="" HOST_NOFILE="" LOCALE="" RUNTIME="" UPSTREAM_PORT="" KEEP_SESSIONS="" CA_PEM="" LAYER=""
   # sbx_resolve_session, sbx_resolve_model, sbx_resolve_egress
   local SESSION_BASE="" SESSION_ID="" MODEL_ENV=() MODEL_URL="" MODEL_PORT=""
+  local SCOPE_JSON="" SCOPE_FROM=""
   local NET_ENTRIES=() HOST_PORTS=() NET_SETS=() OPEN_EGRESS=0 PROXY_TRUSTED="" CAPS="" RELAY_SPECS=() MODE_TAG=""
   # from sbx_preflight on
   local S="" IMAGE="" RUNTIME_ARGS=() RELAY_IP="" AGENT_HOME="" OVL_DIR="" OUT_DIR="" GIT_COVERED=() SANDBOX_ARGS=() rc=0
@@ -24,6 +25,7 @@ sbx_main() {
   sbx_resolve_session        # --sessions lists them and exits here
   sbx_resolve_model
   sbx_resolve_egress
+  sbx_resolve_scope
   sbx_preflight
 
   # The session id, namespaced per usecase + second + PID: concurrent
@@ -36,6 +38,7 @@ sbx_main() {
 
   sbx_build_images
   sbx_start_egress
+  sbx_write_scope
   sbx_prepare_home
   sbx_sandbox_args
   sbx_run_sandbox || rc=$?
@@ -402,6 +405,44 @@ sbx_resolve_egress() {
   fi
 }
 
+# sbx_resolve_scope — the agent's scope file (security only; lib/scope.sh):
+# the targets and the exclusions the --net set files carry (exclude-host,
+# exclude-path). Reads WORKDIR_ABS, NET_ARGS, NET_SETS, OPEN_EGRESS and
+# SBX_NET_EXCL_* (set by sbx_resolve_egress). Sets SCOPE_JSON and
+# SCOPE_FROM. Other usecases refuse the directives. Nothing is written yet
+# (sbx_write_scope).
+sbx_resolve_scope() {
+  local targets=() ex_h=(${SBX_NET_EXCL_HOSTS[@]+"${SBX_NET_EXCL_HOSTS[@]}"})
+  local ex_p=(${SBX_NET_EXCL_PATHS[@]+"${SBX_NET_EXCL_PATHS[@]}"}) s
+  if [[ "$SBX_COMMAND" != security ]]; then
+    if (( ${#ex_h[@]} + ${#ex_p[@]} )); then
+      echo "error: exclude-host/exclude-path in a --net set file are for 'harrbjorn security' only." >&2; exit 1
+    fi
+    return 0
+  fi
+  sbx_scope_targets "$WORKDIR_ABS" targets ${NET_ARGS[@]+"${NET_ARGS[@]}"} || exit 1
+  SCOPE_JSON="$(sbx_scope_json "${#ex_h[@]}" "${#ex_p[@]}" ${ex_h[@]+"${ex_h[@]}"} ${ex_p[@]+"${ex_p[@]}"} ${targets[@]+"${targets[@]}"})" || exit 1
+  [[ -n "$SCOPE_JSON" ]] || { echo "error: could not generate the scope file." >&2; exit 1; }
+  for s in ${NET_SETS[@]+"${NET_SETS[@]}"}; do SCOPE_FROM+="${SCOPE_FROM:+, }${s%% *}"; done
+  if (( OPEN_EGRESS )); then
+    echo "warn: scope: --net @all names no hosts, so /etc/harrbjorn/scope.json restricts nothing: everything is reachable." >&2
+  fi
+}
+
+# sbx_write_scope — SCOPE_JSON to the session's SCOPE_FILE (mounted ro, see
+# sbx_sandbox_args) and a log line. Reads S, SCOPE_JSON and SCOPE_FROM.
+# Fail-closed: security without a written file stops here.
+sbx_write_scope() {
+  [[ "$SBX_COMMAND" == security ]] || return 0
+  sbx_scope_write "$SCOPE_JSON" || { echo "error: could not write the scope file; refusing to start without it." >&2; exit 1; }
+  python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+print(">> scope: %d hosts, %d excluded host patterns, %d excluded paths (from %s)"
+      % (len(d["hosts"]), len(d["excluded_hosts"]), len(d["excluded_paths"]), sys.argv[1]))
+' "${SCOPE_FROM:-command line}" <<< "$SCOPE_JSON" || exit 1
+}
+
 # sbx_preflight — the host is ready: something answers at the external proxy
 # (-p), podman runs rootless and the runtime is usable. Reads EXT_PROXY,
 # EXT_HOST, EXT_PORT and RUNTIME. Sets RUNTIME_ARGS.
@@ -565,16 +606,18 @@ sbx_prepare_home() {
 }
 
 # sbx_sandbox_args — the sandbox's `podman run` arguments, without side
-# effects. Reads S, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
+# effects. Reads S, SCOPE_FILE, RUNTIME_ARGS, PROXY_NAME, RELAY_NAME, RELAY_IP,
 # EXT_PROXY, EXT_PORT, WORK, WORKDIR_ABS, OVL_DIR, OUT_DIR, GIT_COVERED,
 # RO_DIRS, AGENT_HOME, MODEL_ENV, CA_PEM, LOCALE, PIDS, MEMORY, CPUS,
 # RUNTIME, HOST_NOFILE, IMAGE and CMD. Sets SANDBOX_ARGS.
 sbx_sandbox_args() {
-  local t=-i rec mounts=() ro_mounts=() proxy_env=() model_env=() limits=()
+  local t=-i rec scope_mount=() mounts=() ro_mounts=() proxy_env=() model_env=() limits=()
   # -i always, so stdin reaches the container; -t only with a TTY.
   [[ -t 0 && -t 1 ]] && t=-it
   _sbx_read0 mounts < <(sbx_mount_args "$WORK" "$WORKDIR_ABS" "$OVL_DIR" "$OUT_DIR" ${GIT_COVERED[@]+"${GIT_COVERED[@]}"})
   _sbx_read0 ro_mounts < <(sbx_ro_mount_args ${RO_DIRS[@]+"${RO_DIRS[@]}"})
+  sbx_scope_check || exit 1
+  _sbx_read0 scope_mount < <(sbx_scope_mount_args)
   _sbx_read0 limits < <(sbx_nofile_args "$RUNTIME" "$HOST_NOFILE")
   if [[ -n "$EXT_PROXY" ]]; then
     _sbx_read0 proxy_env < <(sbx_proxy_env "http://$RELAY_NAME:$EXT_PORT" "$RELAY_IP")
@@ -593,7 +636,7 @@ sbx_sandbox_args() {
     --userns=keep-id:uid=1000,gid=1000
     --network "$NET_NAME"
     --user 1000:1000
-    "${mounts[@]}" ${ro_mounts[@]+"${ro_mounts[@]}"} -v "$AGENT_HOME:/home/agent:z" -w /work
+    "${mounts[@]}" ${ro_mounts[@]+"${ro_mounts[@]}"} ${scope_mount[@]+"${scope_mount[@]}"} -v "$AGENT_HOME:/home/agent:z" -w /work
     ${model_env[@]+"${model_env[@]}"}
     ${CA_PEM:+-e SBX_EXTRA_CA_PEM}
     "${proxy_env[@]}"

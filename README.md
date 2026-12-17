@@ -181,7 +181,9 @@ The sets in `net/` are `@anthropic`, `@github`, `@npm`, `@pypi`, `@maven`,
 file has entries per line, `#` comments, and can include other `@name`
 sets. Set files inside the workdir are rejected, since the agent could
 widen the next session. Put a pentest scope next to the workdir instead:
-`--net @../scope`.
+`--net @../scope`. In `security`, a set file can also carry `exclude-host`
+and `exclude-path` lines for the agent's [scope file](#scope-for-the-agent);
+they open nothing.
 
 All traffic goes through a forward proxy
 ([Smokescreen](https://github.com/stripe/smokescreen)). It resolves names
@@ -198,6 +200,63 @@ jq -aR 'fromjson? // .' .sandbox/logs/<session>.jsonl
 
 The host names in the log come from the agent. `jq -a` keeps control
 characters in them escaped, so they do not reach your terminal.
+
+## Scope for the agent
+
+`harrbjorn security` always mounts one file read-only in the sandbox:
+`/etc/harrbjorn/scope.json`. It is the only authoritative statement of
+what the operator scoped, and the agent reads it but cannot change it.
+(`/work/mission.json` or any other file in the workdir is the agent's own
+and carries no authority.) Everything in `--net` is approved for testing;
+the file also says what to leave alone. `code` does not get the file.
+
+```json
+{
+  "version": 1,
+  "hosts": ["www.test.example.com", "*.example.net"],
+  "excluded_hosts": ["*partner*"],
+  "excluded_paths": ["/api/tracking/collect", "*/client-log/**"]
+}
+```
+
+| Field | From | Meaning |
+|---|---|---|
+| `hosts` | `--net` | What is reachable and approved for testing: the host, `*.domain`, IP and IP:port entries, as resolved from `--net` (sets and files included), lowercased. `host:PORT` services appear as `host.containers.internal:PORT`. Not included: the model endpoint and the shipped tooling sets (`@anthropic`, `@github`, `@npm`, `@pypi`, `@maven`, `@debian`, `@dev`) named on the command line. A set you include from your own scope file is listed as it is. With `@all` it is empty: everything is reachable, nothing is named, and harrbjorn warns that the file restricts nothing. |
+| `excluded_hosts` | `exclude-host` | Host globs: case-insensitive `fnmatch` against the host name, `*` matches any characters, dots included. Such hosts are still reachable, but are to be observed only (recon), not tested. A glob need not match a `--net` host. |
+| `excluded_paths` | `exclude-path` | Path globs the agent must not request. |
+
+The exclusions live in the set file that carries the hosts, so one
+`--net @name` brings both and neither can be forgotten (there is no
+separate flag). Two directives, one per line, `#` comments as in any set
+file:
+
+```
+# ~/pentest/scope
+www.test.example.com
+*.example.net
+exclude-host *partner*
+exclude-path /api/tracking/collect
+exclude-path */client-log/**
+```
+
+```bash
+harrbjorn security -w ~/pentest/work --net @$HOME/pentest/scope pi -p "Test the target"
+```
+
+The directives are collected from every set file read, included sets too
+(union). They open nothing and never reach the proxy's allowlist. They are
+not allowed on the command line, and `harrbjorn code` refuses them. An
+invalid directive (an `exclude-host` glob that is empty, has spaces or `/`;
+an `exclude-path` glob that does not start with `/` or `*` or has spaces) or
+an unknown one stops the start with the file and line number.
+
+Set files may not lie inside the workdir (also not through a symlink; see
+[Network](#network---net)), so the agent cannot change what it is told to
+leave alone. The file is generated on the host for each session
+(`.sandbox/scope-<session>.json`, mode 0444, removed when the session ends),
+contains no secrets, and is mounted `ro`. Fail-closed: if it cannot be
+generated or written, the session does not start. At startup harrbjorn logs
+`>> scope: N hosts, M excluded host patterns, K excluded paths (from @name, ...)`.
 
 ## Workdir (`--work`)
 

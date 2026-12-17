@@ -13,6 +13,9 @@
 #    environment is written to $FAKE_PODMAN_LOG.env-A
 #  - a `-v SRC:/config:ro...` mount (the proxy policy) is copied to
 #    $FAKE_PODMAN_LOG.config/ before the session cleanup removes SRC
+#  - a `-v SRC:/etc/harrbjorn/scope.json:ro...` mount (the agent's scope
+#    file) is copied to $FAKE_PODMAN_LOG.scope before the session cleanup
+#    removes SRC; its mode (octal) goes to $FAKE_PODMAN_LOG.scope-mode
 #  - the overlay patch helper (`run` with `-v DIR:/out:z`, no --name)
 #    writes an empty DIR/changes.patch (no changes); FAKE_PODMAN_PATCH=FILE
 #    copies FILE instead, FAKE_PODMAN_PATCH=none writes nothing (failure)
@@ -52,6 +55,9 @@ if [[ "$1" == run ]]; then
   for a in "$@"; do
     if [[ "$prev" == -v && "$a" == *:/config:ro* ]]; then
       rm -rf "$FAKE_PODMAN_LOG.config"; cp -r "${a%%:*}" "$FAKE_PODMAN_LOG.config"
+    fi
+    if [[ "$prev" == -v && "$a" == *:/etc/harrbjorn/scope.json:* ]]; then
+      cp "${a%%:*}" "$FAKE_PODMAN_LOG.scope"; stat -c %a "${a%%:*}" > "$FAKE_PODMAN_LOG.scope-mode"
     fi
     if [[ "$prev" == -v && "$a" == *:/out:z ]]; then
       if (( named )); then

@@ -13,9 +13,18 @@
 #   @all      — open egress; combines only with host:PORT
 # A set file holds the same items, any number per line ('#' comments),
 # except @all and @path, so what is opened beyond named sets shows on the
-# command line. No set file may lie inside the workdir: the agent writes
+# command line. A set file may also hold directives, one per line, for the
+# security usecase's scope file (lib/scope.sh); they open nothing and never
+# reach the proxy's allowlist:
+#   exclude-host GLOB  — a host to observe only, not test (case-insensitive,
+#                        '*' matches anything, dots included)
+#   exclude-path GLOB  — a path never to request (starts with '/' or '*')
+# They are collected from every set file read, included sets too, into
+# SBX_NET_EXCL_HOSTS and SBX_NET_EXCL_PATHS (set by sbx_resolve_net). Not
+# allowed on the command line. No set file may lie inside the workdir: the agent writes
 # there and could widen the next session. Widening is command-line only,
 # never env/.env.
+SBX_NET_EXCL_HOSTS=() SBX_NET_EXCL_PATHS=()
 SBX_NET_NAME_RE='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
 
 # sbx_resolve_net WORKDIR ENTRIES PORTS OPEN SETS ITEM... — resolve the
@@ -25,10 +34,11 @@ SBX_NET_NAME_RE='^[A-Za-z0-9_][A-Za-z0-9._-]*$'
 # item.
 sbx_resolve_net() {
   local -n _rn_entries="$2" _rn_ports="$3" _rn_open="$4" _rn_sets="$5"
-  local wd i from where p f real line other=0 seen=()
+  local wd i from where p f real line other=0 seen=() lineno rc
   local todo=() todo_from=() add=() add_from=()
   wd="$(realpath -m -- "$1")"; shift 5
   _rn_entries=() _rn_ports=() _rn_open=0 _rn_sets=()
+  SBX_NET_EXCL_HOSTS=() SBX_NET_EXCL_PATHS=()
   # Work list, next item first: the command line's items, and a set file's
   # items in the set's place. todo_from is the set file each item came from
   # ("" for the command line).
@@ -63,6 +73,8 @@ sbx_resolve_net() {
         fi
         p=$((10#$p))
         _sbx_has "$p" ${_rn_ports[@]+"${_rn_ports[@]}"} || _rn_ports+=("$p") ;;
+      exclude-*)
+        echo "error: $where: '$i': directives (exclude-host, exclude-path) are allowed in set files only." >&2; return 1 ;;
       '*')
         echo "error: $where: '*' is not an entry; open egress is --net @all." >&2; return 1 ;;
       *)
@@ -84,8 +96,13 @@ sbx_resolve_net() {
     seen+=("$real")
     _rn_sets+=("$i (${f#"$SCRIPT_DIR/"})")
     add=() add_from=()
+    lineno=0
     while IFS= read -r line || [[ -n "$line" ]]; do
-      while IFS= read -r p; do add+=("$p"); add_from+=("$f"); done < <(_sbx_net_split "${line%%#*}")
+      lineno=$((lineno + 1))
+      line="${line%%#*}"
+      rc=0; _sbx_net_directive "$f:$lineno" "$line" || rc=$?
+      if (( rc == 2 )); then return 1; elif (( rc == 0 )); then continue; fi
+      while IFS= read -r p; do add+=("$p"); add_from+=("$f"); done < <(_sbx_net_split "$line")
     done < "$f"
     todo=(${add[@]+"${add[@]}"} ${todo[@]+"${todo[@]}"})
     todo_from=(${add_from[@]+"${add_from[@]}"} ${todo_from[@]+"${todo_from[@]}"})
@@ -94,6 +111,36 @@ sbx_resolve_net() {
     echo "error: --net @all opens every public destination; it combines only with host:PORT." >&2
     return 1
   fi
+}
+
+# _sbx_net_directive WHERE LINE — handle LINE (a set file line, comment
+# removed) when it is a directive: 0 handled (collected into
+# SBX_NET_EXCL_HOSTS / SBX_NET_EXCL_PATHS), 1 not a directive, 2 an invalid
+# or unknown directive (said on stderr, with WHERE = file:line). A directive
+# is a hyphenated lowercase word followed by an argument, or any word
+# starting with 'exclude-'.
+_sbx_net_directive() {
+  local line="$2" name arg
+  line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+  name="${line%%[[:space:]]*}"
+  arg="${line#"$name"}"; arg="${arg#"${arg%%[![:space:]]*}"}"
+  if [[ ! "$name" =~ ^[a-z]+(-[a-z]+)+$ ]] || { [[ -z "$arg" && "$name" != exclude-* ]]; }; then return 1; fi
+  case "$name" in
+    exclude-host)
+      arg="${arg,,}"
+      if [[ -z "$arg" || "$arg" == *[[:space:]/]* ]]; then
+        echo "error: --net: $1: exclude-host needs a host glob without spaces or '/' (got '$arg')." >&2; return 2
+      fi
+      _sbx_has "$arg" ${SBX_NET_EXCL_HOSTS[@]+"${SBX_NET_EXCL_HOSTS[@]}"} || SBX_NET_EXCL_HOSTS+=("$arg") ;;
+    exclude-path)
+      if [[ ! "$arg" =~ ^[/*] || "$arg" == *[[:space:]]* || "$arg" =~ [[:cntrl:]] ]]; then
+        echo "error: --net: $1: exclude-path needs a path glob starting with '/' or '*', without spaces (got '$arg')." >&2; return 2
+      fi
+      _sbx_has "$arg" ${SBX_NET_EXCL_PATHS[@]+"${SBX_NET_EXCL_PATHS[@]}"} || SBX_NET_EXCL_PATHS+=("$arg") ;;
+    *)
+      echo "error: --net: $1: unknown directive '$name' (known: exclude-host, exclude-path)." >&2; return 2 ;;
+  esac
+  return 0
 }
 
 # _sbx_net_split LIST — the items of the comma-separated LIST, one per line,

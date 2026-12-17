@@ -8,7 +8,9 @@
 # and provides run_main ARGS... which runs sbx_main (code usecase, crun,
 # fake podman; the caller's env passes through) in a subshell. With
 # MAIN_RUNTIME=krun (or runsc) it runs under that runtime instead, with the
-# runtime check (sbx_check_runtime: binary, /dev/kvm) skipped. Exit status
+# runtime check (sbx_check_runtime: binary, /dev/kvm) skipped. With
+# MAIN_USECASE=pentest MAIN_COMMAND=security MAIN_CONTEXT=pentest
+# MAIN_IMAGE=harrbjorn/pentest:latest it runs the security usecase. Exit status
 # in $MAIN_RC, stderr in $MAIN_ERR, stdout in $MAIN_OUT. The podman calls
 # are logged to $PLOG (tests/fake-podman), read with the helpers of
 # tests/podman-log.sh. Name lookups (_sbx_resolve) never hit DNS: they
@@ -33,13 +35,14 @@ source "$T_REPO/tests/podman-log.sh"
 
 # shellcheck disable=SC2034  # MAIN_ERR/MAIN_RC/MAIN_OUT are read by the sourcing tests
 run_main() {
-  rm -rf "$PLOG" "$PLOG".env-* "$PLOG".secret-* "$PLOG.config"
+  rm -rf "$PLOG" "$PLOG".env-* "$PLOG".secret-* "$PLOG.config" "$PLOG.scope" "$PLOG.scope-mode"
   : > "$PLOG"
   MAIN_ERR="$(
     cd "$HH/proj" &&
     HOME="$HH" PATH="$HB:$PATH" PODMAN="$HB/podman" FAKE_PODMAN_LOG="$PLOG" \
-    SBX_RUNTIME="${MAIN_RUNTIME:-crun}" SBX_USECASE=code SBX_IMAGE=harrbjorn/code:latest \
-    SBX_CONTEXT=code \
+    SBX_RUNTIME="${MAIN_RUNTIME:-crun}" SBX_USECASE="${MAIN_USECASE:-code}" \
+    SBX_IMAGE="${MAIN_IMAGE:-harrbjorn/code:latest}" SBX_COMMAND="${MAIN_COMMAND:-${SBX_COMMAND:-code}}" \
+    SBX_CONTEXT="${MAIN_CONTEXT:-code}" \
     bash -c '
       source "$1/lib/sandbox.sh"
       [[ "$SBX_RUNTIME" == crun ]] || sbx_check_runtime() { :; }
@@ -56,6 +59,6 @@ run_main() {
   MAIN_OUT="$(cat "$T_TMP/main.out")"
 }
 
-sandbox_run() { run_args "$1" 'sbx-code-[0-9]+-[0-9]+'; }
+sandbox_run() { run_args "$1" 'sbx-(code|pentest)-[0-9]+-[0-9]+'; }
 proxy_run()   { run_args "$1" 'sbx-code-[0-9]+-[0-9]+-proxy'; }
 relay_run()   { run_args "$1" 'sbx-code-[0-9]+-[0-9]+-relay'; }
