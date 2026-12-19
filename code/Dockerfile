@@ -104,6 +104,19 @@ RUN printf 'nb_NO.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n' >> /etc/locale.gen \
 
 ENV LANG=nb_NO.UTF-8
 
+# git on the host's checkouts. keep-id gives every mounted file the agent's
+# uid/gid (1000), while the index has the host's: with git's default
+# core.checkStat every tracked file looks changed, and git status / git
+# diff re-hash the whole tree. In a read-only mount (/ro) git cannot write
+# the refreshed index, so every call starts over — 85 s per git status in a
+# 93k-file repo under krun, against 0.4 s on the host. checkStat=minimal
+# compares only mtime, size and mode. Under /ro git status also skips the
+# walk for untracked files (20 s there; -unormal still shows them): the
+# untracked cache cannot be written there either.
+RUN git config --system core.checkStat minimal \
+ && git config --system includeIf.gitdir:/ro/.path /etc/gitconfig-ro \
+ && git config --file /etc/gitconfig-ro status.showUntrackedFiles no
+
 # node:slim already provides uid 1000 (the 'node' user); rename it so the
 # sandbox user has a stable name regardless of the base image's choice.
 RUN usermod -l agent -d /home/agent -m node

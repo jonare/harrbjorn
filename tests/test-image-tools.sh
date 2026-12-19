@@ -38,4 +38,16 @@ assert_match "code/Dockerfile puts the global modules on NODE_PATH" \
   '(^|[[:space:]])NODE_PATH=/usr/local/lib/node_modules([[:space:]]|\\|$)' "$dockerfile"
 assert_match "code/Dockerfile installs certutil" "(^|[[:space:]])libnss3-tools([[:space:]]|\\\\|$)" "$dockerfile"
 
+# git on mounted checkouts: keep-id gives the files another uid/gid than the
+# index has, so with the default core.checkStat every git status re-hashes
+# the tree, and under /ro it cannot save the result. The image's system
+# config compares only mtime, size and mode, and under /ro git status skips
+# the untracked walk.
+assert_match "code/Dockerfile sets core.checkStat minimal" \
+  'git config --system core\.checkStat minimal([[:space:]]|\\|$)' "$dockerfile"
+assert_match "code/Dockerfile includes a config for repos under /ro" \
+  'git config --system includeIf\.gitdir:/ro/\.path /etc/gitconfig-ro([[:space:]]|\\|$)' "$dockerfile"
+assert_match "code/Dockerfile skips untracked files under /ro" \
+  'git config --file /etc/gitconfig-ro status\.showUntrackedFiles no([[:space:]]|\\|$)' "$dockerfile"
+
 t_summary
